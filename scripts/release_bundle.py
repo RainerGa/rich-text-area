@@ -45,6 +45,7 @@ def bundle(root, emoji):
             archive.write(root / name, name)
         # Exact dependency sources and notices accompany the binary; no local build output.
         archive.write(emoji / 'pom.xml', 'sources/emoji-noto/pom.xml')
+        archive.write(emoji / 'upstream-source-sha256.json', 'sources/emoji-noto/upstream-source-sha256.json')
         for path in sorted((emoji / 'src').rglob('*')):
             if path.is_file():
                 archive.write(path, 'sources/emoji-noto/' + path.relative_to(emoji).as_posix())

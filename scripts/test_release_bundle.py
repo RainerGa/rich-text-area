@@ -14,6 +14,7 @@ class ReleaseBundleTest(unittest.TestCase):
         (emoji / 'src/main/resources').mkdir(parents=True)
         (root / 'rta/pom.xml').write_text('<project><version>3.5-RG</version><properties><emoji.version>1</emoji.version></properties></project>')
         (emoji / 'pom.xml').write_text('<project><version>1</version></project>')
+        (emoji / 'upstream-source-sha256.json').write_text('{"sha256": "original source digest"}')
         (emoji / 'src/main/resources/LICENSE').write_text('original notice')
         for parent, name in [(root / 'rta/target', f'rich-text-area-3.5-RG{c}.jar') for c in ('', '-sources', '-javadoc')] + [(emoji / 'target', 'emoji-noto-1.jar')]:
             with zipfile.ZipFile(parent / name, 'w') as archive:
@@ -32,6 +33,8 @@ class ReleaseBundleTest(unittest.TestCase):
                 self.assertIn('repository/de/richmarkdown/emoji-noto/1/emoji-noto-1.pom', zipped.namelist())
                 self.assertEqual(b'original notice', zipped.read('sources/emoji-noto/src/main/resources/LICENSE'))
                 self.assertIn('EXTENSIONS.md', zipped.namelist())
+                self.assertEqual((emoji / 'upstream-source-sha256.json').read_bytes(),
+                                 zipped.read('sources/emoji-noto/upstream-source-sha256.json'))
                 self.assertFalse(any('/target/' in name for name in zipped.namelist()))
             self.assertEqual(7, len((archive.parent / 'SHA256SUMS').read_text().splitlines()))
 
