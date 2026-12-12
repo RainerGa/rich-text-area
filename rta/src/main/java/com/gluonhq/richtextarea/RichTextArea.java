@@ -245,6 +245,12 @@ public class RichTextArea extends Control {
     }
     private final DoubleProperty contentAreaWidthProperty = new SimpleDoubleProperty(this, "contentAreaWidth", 0d);
 
+    private final ObjectProperty<com.gluonhq.richtextarea.model.DocumentAttributes> documentAttributes =
+            new SimpleObjectProperty<>(this, "documentAttributes", com.gluonhq.richtextarea.model.DocumentAttributes.EMPTY);
+    public final ObjectProperty<com.gluonhq.richtextarea.model.DocumentAttributes> documentAttributesProperty() { return documentAttributes; }
+    public final com.gluonhq.richtextarea.model.DocumentAttributes getDocumentAttributes() { return documentAttributes.get(); }
+    public final void setDocumentAttributes(com.gluonhq.richtextarea.model.DocumentAttributes value) { documentAttributes.set(java.util.Objects.requireNonNull(value)); }
+
     // pageFormatProperty
     /**
      * The {@link PageFormat page format} defines the physical page properties for the document,
@@ -300,6 +306,16 @@ public class RichTextArea extends Control {
         styleRegistryProperty.set(value);
     }
     private final ObjectProperty<StyleRegistry> styleRegistryProperty = new SimpleObjectProperty<>(this, "styleRegistry", StyleRegistry.createDefault());
+
+    private final EditorPresentation presentation = new EditorPresentation(() -> {
+        if (getSkin() instanceof RichTextAreaSkin skin) skin.refreshPresentation();
+    });
+    /** Ephemeral visual layers and host-owned paragraph controls. */
+    private final javafx.beans.property.ObjectProperty<java.util.function.Function<String,java.util.concurrent.CompletionStage<String>>> pasteTransform = new javafx.beans.property.SimpleObjectProperty<>(this, "pasteTransform");
+    public javafx.beans.property.ObjectProperty<java.util.function.Function<String,java.util.concurrent.CompletionStage<String>>> pasteTransformProperty() { return pasteTransform; }
+    public java.util.function.Function<String,java.util.concurrent.CompletionStage<String>> getPasteTransform() { return pasteTransform.get(); }
+    public void setPasteTransform(java.util.function.Function<String,java.util.concurrent.CompletionStage<String>> value) { pasteTransform.set(value); }
+    public final EditorPresentation getPresentation() { return presentation; }
 
     // paragraphGraphicFactoryProperty
     /**

@@ -399,17 +399,60 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     private record HeightEntry(double width, int start, int end, ParagraphDecoration decoration, double height) { }
     private final java.util.Map<Paragraph, HeightEntry> paragraphHeights = new java.util.IdentityHashMap<>();
     private TextBuffer heightBuffer;
+    private boolean textFlowRefreshPending;
     private final Consumer<TextBuffer.Event> textChangeListener = event -> {
+        var attributes = viewModel.documentAttributesProperty().get();
+        if (!attributes.annotations().isEmpty()) {
+            if (event instanceof TextBuffer.InsertEvent insert) viewModel.documentAttributesProperty().set(attributes.edited(insert.getExportedPosition(), 0, insert.getExportedLength()));
+            else if (event instanceof TextBuffer.DeleteEvent delete) viewModel.documentAttributesProperty().set(attributes.edited(delete.getExportedPosition(), delete.getExportedLength(), 0));
+        }
+        getSkinnable().getPresentation().edited(event);
+        invalidateParagraphHeights(event);
+        if (this.attachedProperty.get()) {
+            refreshTextFlow();
+        } else {
+            // Commands can emit several buffer events while detached. Keep their
+            // paragraph coordinates current, but measure only the committed state.
+            viewModel.resetCharacterIterator();
+            textFlowRefreshPending = true;
+        }
+    };
+
+    private void invalidateParagraphHeights(TextBuffer.Event event) {
         int start;
         int end;
-        if (event instanceof TextBuffer.DecorateEvent changed) { start = changed.getStart(); end = changed.getEnd(); }
-        else if (event instanceof TextBuffer.InsertEvent changed) { start = changed.getPosition(); end = Integer.MAX_VALUE; }
-        else if (event instanceof TextBuffer.DeleteEvent changed) { start = changed.getPosition(); end = Integer.MAX_VALUE; }
-        else { start = 0; end = Integer.MAX_VALUE; }
-        final int first = start, last = end;
-        paragraphHeights.entrySet().removeIf(entry -> entry.getValue().end() >= first && entry.getValue().start() <= last);
-        refreshTextFlow();
-    };
+        int shift = 0;
+        if (event instanceof TextBuffer.DecorateEvent changed) {
+            start = changed.getStart(); end = changed.getEnd();
+        } else if (event instanceof TextBuffer.InsertEvent changed) {
+            start = changed.getPosition(); end = Integer.MAX_VALUE;
+            // The event contains internal units, so its length uses the same
+            // coordinates as Paragraph, including emoji and embedded objects.
+            if (changed.getText().indexOf('\n') < 0) shift = changed.getText().length();
+        } else if (event instanceof TextBuffer.DeleteEvent changed) {
+            start = changed.getPosition(); end = Integer.MAX_VALUE;
+            // Only reuse later paragraphs when the deletion cannot remove a
+            // paragraph boundary. Structural edits keep conservative invalidation.
+            for (HeightEntry cached : paragraphHeights.values()) {
+                if (cached.start() <= start && start + changed.getLength() < cached.end()) {
+                    shift = -changed.getLength(); break;
+                }
+            }
+        } else {
+            paragraphHeights.clear(); return;
+        }
+        var iterator = paragraphHeights.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            HeightEntry cached = entry.getValue();
+            if (shift != 0 && cached.start() > start) {
+                entry.setValue(new HeightEntry(cached.width(), cached.start() + shift,
+                        cached.end() + shift, cached.decoration(), cached.height()));
+            } else if (cached.end() >= start && cached.start() <= end) {
+                iterator.remove();
+            }
+        }
+    }
     int lastValidCaretPosition = -1;
     int mouseDragStart = -1;
     int dragAndDropStart = -1;
@@ -449,6 +492,10 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             }
 
             if (get()) {
+                if (textFlowRefreshPending) {
+                    textFlowRefreshPending = false;
+                    refreshTextFlow();
+                }
                 // bind control properties to viewModel properties, to forward the changes of the later
                 getSkinnable().textLengthProperty.bind(viewModel.textLengthProperty());
                 getSkinnable().modifiedProperty.bind(viewModel.savedProperty().not());
@@ -885,6 +932,9 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         getSkinnable().editableProperty().removeListener(this::editableChangeListener);
         getSkinnable().tableAllowedProperty().removeListener(tableAllowedListener);
         getSkinnable().pageFormatProperty().removeListener(pageFormatListener);
+        viewModel.pageFormatProperty().unbindBidirectional(getSkinnable().pageFormatProperty());
+        viewModel.headersFootersProperty().unbindBidirectional(getSkinnable().headersFootersProperty());
+        viewModel.documentAttributesProperty().unbindBidirectional(getSkinnable().documentAttributesProperty());
         getSkinnable().setOnKeyPressed(null);
         getSkinnable().setOnKeyTyped(null);
         getSkinnable().widthProperty().removeListener(controlPrefWidthListener);
@@ -908,9 +958,19 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     /** Filters rendered paragraphs only. The text buffer, document export and undo history stay intact. */
     public void setParagraphVisibility(java.util.function.IntPredicate predicate) {
-        visibleParagraphs.setPredicate(predicate == null ? null : paragraph -> predicate.test(paragraph.getStart()));
+        setParagraphVisibility("builtin", predicate);
+    }
+
+    private final java.util.Map<String,java.util.function.IntPredicate> visibilitySources = new java.util.TreeMap<>();
+    /** Independent view-only sources compose by intersection. Passing null removes this source. */
+    public void setParagraphVisibility(String source, java.util.function.IntPredicate predicate) {
+        java.util.Objects.requireNonNull(source);
+        if (predicate == null) visibilitySources.remove(source); else visibilitySources.put(source, predicate);
+        visibleParagraphs.setPredicate(paragraph -> visibilitySources.values().stream().allMatch(test -> test.test(paragraph.getStart())));
         paragraphListView.updateLayout();
     }
+    /** Invalidates cell caches without changing document or caret state. */
+    public void refreshPresentation() { requestLayout(); }
 
     /** Snapshot of currently rendered paragraph starts, in internal editor coordinates. */
     public java.util.List<Integer> getVisibleParagraphStarts() {
@@ -924,7 +984,11 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             if (paragraph.getStart() > internalPosition) break;
             target = paragraph;
         }
-        if (target != null && !visibleParagraphs.contains(target)) setParagraphVisibility(null);
+        if (target != null && !visibleParagraphs.contains(target)) {
+            int start = target.getStart();
+            visibilitySources.values().removeIf(test -> !test.test(start));
+            setParagraphVisibility("reveal", null);
+        }
     }
 
     /** Display-only writing modes; never alters text or decorations. */
@@ -958,11 +1022,22 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     /// PRIVATE METHODS /////////////////////////////////////////////////////////
 
     private void setup(Document document) {
+
         if (document == null) {
             return;
         }
         attachedProperty.set(false);
         viewModel.setTextBuffer(new PieceTable(document));
+        viewModel.pageFormatProperty().set(document.getPageFormat());
+        viewModel.headersFootersProperty().set(java.util.List.copyOf(document.getHeadersFooters()));
+        viewModel.documentAttributesProperty().set(document.getAttributes());
+        viewModel.pageFormatProperty().bindBidirectional(getSkinnable().pageFormatProperty());
+        viewModel.headersFootersProperty().bindBidirectional(getSkinnable().headersFootersProperty());
+        viewModel.documentAttributesProperty().bindBidirectional(getSkinnable().documentAttributesProperty());
+        getSkinnable().setPageFormat(document.getPageFormat());
+        getSkinnable().setHeadersFooters(java.util.List.copyOf(document.getHeadersFooters()));
+        getSkinnable().setDocumentAttributes(document.getAttributes());
+
         lastValidCaretPosition = viewModel.getTextBuffer().getInternalPosition(document.getCaretPosition());
         viewModel.setCaretPosition(lastValidCaretPosition);
         viewModel.setDecorationAtParagraph(viewModel.getTextBuffer().getParagraphDecorationAtCaret(lastValidCaretPosition));
@@ -976,6 +1051,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         getSkinnable().editableProperty().addListener(this::editableChangeListener);
         getSkinnable().tableAllowedProperty().addListener(tableAllowedListener);
         viewModel.setTableAllowed(getSkinnable().isTableAllowed());
+        viewModel.setPasteTransform(() -> getSkinnable().getPasteTransform());
         getSkinnable().setOnKeyPressed(this::keyPressedListener);
         getSkinnable().setOnKeyTyped(this::keyTypedListener);
         getSkinnable().widthProperty().addListener(controlPrefWidthListener);
@@ -1470,11 +1546,13 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         } else if (dragEvent.getEventType() == DragEvent.DRAG_DROPPED) {
             Dragboard dragboard = dragEvent.getDragboard();
             if (!dragboard.getFiles().isEmpty()) {
-                validateDroppedImages(dragboard.getFiles().stream().map(file -> file.toURI().toString()).toList(), false);
+                var urls = dragboard.getFiles().stream().map(file -> file.toURI().toString()).toList();
+                viewModel.mediatePaste(String.join("\n", urls), () -> validateDroppedImages(urls, false));
             } else if (dragboard.hasUrl()) {
-                if (dragboard.getUrl() != null) validateDroppedImages(List.of(dragboard.getUrl()), true);
+                String url = dragboard.getUrl();
+                if (url != null) viewModel.mediatePaste(url, () -> validateDroppedImages(List.of(url), true));
             } else if (dragboard.hasString()) {
-                ACTION_CMD_FACTORY.insertText(dragboard.getString()).apply(viewModel);
+                viewModel.pasteText(dragboard.getString());
             }
             requestLayout();
             dragAndDropStart = -1;

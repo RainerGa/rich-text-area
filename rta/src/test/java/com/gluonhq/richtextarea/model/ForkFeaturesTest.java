@@ -10,6 +10,104 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Regression contracts for the public API actually shipped by this fork. */
 class ForkFeaturesTest {
+    @Test void indexedRangesMatchLinearSearchAfterPublicListMutations() {
+        var buffer = new UnitBuffer(java.util.List.of(new TextUnit(""), new TextUnit("abc"),
+                new TextUnit(""), new ImageUnit("image"), new TextUnit("日本語")));
+        assertRanges(buffer);
+        buffer.append(new TextUnit("last")); assertRanges(buffer);
+        buffer.getUnitList().set(1, new TextUnit("x")); assertRanges(buffer);
+        buffer.getUnitList().subList(1, 3).clear(); assertRanges(buffer);
+        var iterator = buffer.getUnitList().listIterator();
+        iterator.next(); iterator.add(new TextUnit("added")); assertRanges(buffer);
+        iterator.previous(); iterator.set(new TextUnit("changed")); assertRanges(buffer);
+        iterator.remove(); assertRanges(buffer);
+        buffer.getUnitList().replaceAll(unit -> new TextUnit(unit.getText() + "!")); assertRanges(buffer);
+        buffer.insert(new TextUnit("insert"), 2); assertRanges(buffer);
+        buffer.remove(1, 4); assertRanges(buffer);
+        buffer.getInternalText();
+        buffer.getUnitList().clear();
+        assertEquals("", buffer.getInternalText()); assertRanges(buffer);
+        buffer.append(new TextUnit("rebuilt")); assertRanges(buffer);
+    }
+
+    @Test void userUnitsMayChangeLengthWithoutChangingTheList() {
+        var value = new StringBuilder("a");
+        Unit dynamic = new Unit() {
+            @Override public String getText() { return value.toString(); }
+            @Override public String getInternalText() { return getText(); }
+            @Override public int length() { return value.length(); }
+            @Override public boolean isEmpty() { return value.isEmpty(); }
+        };
+        var buffer = new UnitBuffer(java.util.List.of(dynamic, new TextUnit("tail")));
+        assertRanges(buffer);
+        value.append("longer"); assertRanges(buffer);
+        buffer.getUnitList().remove(dynamic); assertRanges(buffer);
+        var emoji = new com.gluonhq.emoji.Emoji(); emoji.setUnified("1F600");
+        buffer.getUnitList().addFirst(new EmojiUnit(emoji)); assertRanges(buffer);
+        emoji.setUnified("--"); assertRanges(buffer);
+    }
+
+    private static void assertRanges(UnitBuffer buffer) {
+        int length = buffer.length();
+        for (int start = -1; start <= length + 1; start++) {
+            for (int end = -1; end <= length + 1; end++) {
+                Unit expected = null; int position = 0;
+                for (Unit unit : buffer.getUnitList()) {
+                    if (unit.isEmpty()) continue;
+                    if (position <= start && end <= position + unit.length()) { expected = unit; break; }
+                    position += unit.length();
+                }
+                Unit actual = buffer.getUnitWithRange(start, end);
+                if (expected == null) assertTrue(actual.isEmpty(), "No unit contains the range");
+                else assertSame(expected, actual, "Indexed lookup must retain boundary semantics");
+            }
+        }
+    }
+
+    @Test void unlinkedImagesHaveNullSafeValueEquality() {
+        var first = new ImageDecoration("data:image/png;base64,AAAA", 1, 1, null);
+        var second = new ImageDecoration("data:image/png;base64,AAAA", 1, 1, null);
+        assertEquals(first, second); assertEquals(second, first); assertEquals(first.hashCode(), second.hashCode());
+        assertNotEquals(first, new ImageDecoration(first.getUrl(), 1, 1, "https://example.org"));
+        assertEquals(new ImageDecoration(null), new ImageDecoration(null));
+    }
+    @Test void emptyTypingStylesDoNotHideLaterTextAfterUndoAndRedo() {
+        for (String prefix : java.util.List.of("", "one😀\n")) {
+            PieceTable table = new PieceTable(new Document(prefix));
+            int end = table.getTextLength();
+            var heading = TextDecoration.builder().presets().fontSize(24).build();
+            for (int iteration = 0; iteration < 8; iteration++) {
+                table.decorate(end, end, heading);
+                table.undo();
+                table.redo();
+                table.setDecorationAtCaret((TextDecoration) table.getDecorationAtCaret(end));
+                table.append("Z");
+                assertEquals(prefix + "Z", table.getText());
+                assertEquals(24.0, ((TextDecoration) table.getDecorationAtCaret(end + 1)).getFontSize());
+                table.undo();
+                assertEquals(prefix, table.getText());
+                table.redo();
+                assertEquals(prefix + "Z", table.getText());
+                table.undo();
+            }
+        }
+    }
+
+    @Test void exportedCoordinatesUsePieceSlicesAfterMiddleEditsAndAtomicEmoji() {
+        var table = new PieceTable(new Document("abcdef"));
+        table.insert("X", 3);
+        for (int i = 0; i <= 7; i++) assertEquals(i, table.getExportedPosition(i));
+        table.delete(2, 3);
+        for (int i = 0; i <= 4; i++) assertEquals(i, table.getExportedPosition(i));
+        table.undo();
+        for (int i = 0; i <= 7; i++) assertEquals(i, table.getExportedPosition(i));
+        table = new PieceTable(new Document("abcdef")); table.insert("😀", 3);
+        assertEquals(7, table.getTextLength());
+        for (int i = 0; i <= 7; i++) assertEquals(i <= 3 ? i : i + 1, table.getExportedPosition(i));
+        table.undo(); assertEquals(6, table.getExportedPosition(6));
+        table.redo(); assertEquals(8, table.getExportedPosition(7));
+    }
+
     @Test void landscapeMarginsSurviveSerialization() throws Exception {
         PageFormat format = PageFormat.builder().pageSize(PageFormat.PageSize.LETTER)
                 .orientation(PageFormat.Orientation.LANDSCAPE).margins(new Insets(12, 24, 36, 48)).build();

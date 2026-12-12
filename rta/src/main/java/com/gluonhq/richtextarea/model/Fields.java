@@ -9,6 +9,47 @@ import java.time.format.DateTimeFormatter;
  * Factory class for creating different types of fields.
  */
 public class Fields {
+
+    /** Literal plugin data. Updating its cached text is an explicit host document transaction. */
+    public static final class PluginField extends Field {
+        private final String pluginId, fieldType, configJson, cachedText;
+        public PluginField(String name, String pluginId, String fieldType, String configJson, String cachedText) {
+            super(name, FieldType.PLUGIN_FIELD);
+            this.pluginId = java.util.Objects.requireNonNull(pluginId); this.fieldType = java.util.Objects.requireNonNull(fieldType);
+            this.configJson = java.util.Objects.requireNonNull(configJson); this.cachedText = java.util.Objects.requireNonNull(cachedText);
+        }
+        public String getPluginId() { return pluginId; }
+        public String getFieldType() { return fieldType; }
+        public String getConfigJson() { return configJson; }
+        @Override public String getValue() { return cachedText; }
+    }
+
+    /** Literal stored configuration. No context, clock, system property or field value is evaluated. */
+    public record StoredField(String type, String name, String pattern, String locale, String value) { }
+
+    /**
+     * Copies the stored configuration of built-in field classes only.
+     * Unknown implementations are rejected before invoking any overridable method.
+     * The value is present only for stored document metadata and variable fields.
+     */
+    public static StoredField snapshotStored(Field field) {
+        if (field == null) throw new IllegalArgumentException("Missing stored field");
+        Class<?> type = field.getClass();
+        String pattern = null, locale = null, value = null;
+        if (type == DateField.class) { pattern = ((DateField) field).pattern; locale = ((DateField) field).formatter.getLocale().toLanguageTag(); }
+        else if (type == TimeField.class) { pattern = ((TimeField) field).pattern; locale = ((TimeField) field).formatter.getLocale().toLanguageTag(); }
+        else if (type == DateTimeField.class) { pattern = ((DateTimeField) field).pattern; locale = ((DateTimeField) field).formatter.getLocale().toLanguageTag(); }
+        else if (type == DocumentTitleField.class) value = ((DocumentTitleField) field).title;
+        else if (type == DocumentAuthorField.class) value = ((DocumentAuthorField) field).author;
+        else if (type == DocumentSubjectField.class) value = ((DocumentSubjectField) field).subject;
+        else if (type == VariableField.class) value = ((VariableField) field).value;
+        else if (type != PageNumberField.class && type != PageCountField.class
+                && type != FileNameField.class && type != UserNameField.class) {
+            throw new IllegalArgumentException("Unsupported stored field implementation");
+        }
+        return new StoredField(field.getType().name(), field.getName(), pattern, locale, value);
+    }
+
     
     /**
      * A field that displays the current page number.
@@ -51,10 +92,16 @@ public class Fields {
      */
     public static class DateField extends Field {
         private final DateTimeFormatter formatter;
+        private final String pattern;
         
         public DateField(String name, String pattern) {
+            this(name, pattern, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT));
+        }
+
+        public DateField(String name, String pattern, java.util.Locale locale) {
             super(name, FieldType.DATE);
-            this.formatter = DateTimeFormatter.ofPattern(pattern);
+            this.formatter = DateTimeFormatter.ofPattern(pattern, locale);
+            this.pattern = pattern;
         }
         
         public DateField(String name) {
@@ -77,10 +124,16 @@ public class Fields {
      */
     public static class TimeField extends Field {
         private final DateTimeFormatter formatter;
+        private final String pattern;
         
         public TimeField(String name, String pattern) {
+            this(name, pattern, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT));
+        }
+
+        public TimeField(String name, String pattern, java.util.Locale locale) {
             super(name, FieldType.TIME);
-            this.formatter = DateTimeFormatter.ofPattern(pattern);
+            this.formatter = DateTimeFormatter.ofPattern(pattern, locale);
+            this.pattern = pattern;
         }
         
         public TimeField(String name) {
@@ -103,10 +156,16 @@ public class Fields {
      */
     public static class DateTimeField extends Field {
         private final DateTimeFormatter formatter;
+        private final String pattern;
         
         public DateTimeField(String name, String pattern) {
+            this(name, pattern, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT));
+        }
+
+        public DateTimeField(String name, String pattern, java.util.Locale locale) {
             super(name, FieldType.DATE_TIME);
-            this.formatter = DateTimeFormatter.ofPattern(pattern);
+            this.formatter = DateTimeFormatter.ofPattern(pattern, locale);
+            this.pattern = pattern;
         }
         
         public DateTimeField(String name) {

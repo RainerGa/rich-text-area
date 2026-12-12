@@ -42,6 +42,9 @@ import static com.gluonhq.richtextarea.Tools.getFirstLetter;
  */
 public class TextDecoration implements Decoration {
 
+    /** Preserves the serialization identity of the published 3.5-RG model. */
+    private static final long serialVersionUID = -7782615177599268132L;
+
     private String foreground;
     private String background;
     private String fontFamily;
@@ -217,18 +220,28 @@ public class TextDecoration implements Decoration {
         if (decoration == null) {
             return this;
         }
-        TextDecoration td = new TextDecoration();
-        td.foreground  = Objects.requireNonNullElse(foreground, decoration.foreground);
-        td.background  = Objects.requireNonNullElse(background, decoration.background);
-        td.fontFamily  = Objects.requireNonNullElse(fontFamily, decoration.fontFamily);
-        td.fontSize    = this.fontSize < 1.0 ? decoration.fontSize : this.fontSize;
-        td.fontWeight  = Objects.requireNonNullElse(fontWeight, decoration.fontWeight);
-        td.fontPosture = Objects.requireNonNullElse(fontPosture, decoration.fontPosture);
-        td.strikethrough = Objects.requireNonNullElse(strikethrough, decoration.strikethrough);
-        td.underline = Objects.requireNonNullElse(underline, decoration.underline);
+        // A style operation changes appearance, not the identity/configuration of
+        // a stored field. Resolve two partial styles against the normal defaults.
+        TextDecoration td = getClass() == FieldDecoration.class ? new FieldDecoration(((FieldDecoration) this).getField())
+                : decoration.getClass() == FieldDecoration.class ? new FieldDecoration(((FieldDecoration) decoration).getField()) : new TextDecoration();
+        td.foreground = foreground != null ? foreground : decoration.foreground != null ? decoration.foreground : "black";
+        td.background = background != null ? background : decoration.background != null ? decoration.background : "transparent";
+        td.fontFamily = fontFamily != null ? fontFamily : decoration.fontFamily != null ? decoration.fontFamily : "System";
+        td.fontSize = fontSize >= 1.0 ? fontSize : decoration.fontSize >= 1.0 ? decoration.fontSize : DEFAULT_FONT_SIZE;
+        td.fontWeight = fontWeight != null ? fontWeight : decoration.fontWeight != null ? decoration.fontWeight : FontWeight.NORMAL;
+        td.fontPosture = fontPosture != null ? fontPosture : decoration.fontPosture != null ? decoration.fontPosture : FontPosture.REGULAR;
+        td.strikethrough = strikethrough != null ? strikethrough : decoration.strikethrough != null ? decoration.strikethrough : false;
+        td.underline = underline != null ? underline : decoration.underline != null ? decoration.underline : false;
         td.url = url == null ? decoration.url : url;
         td.codeLanguage = codeLanguage == null ? decoration.codeLanguage : codeLanguage;
         return td;
+    }
+
+    /** Copies literal attributes, including absent flags, without normalizing or evaluating fields. */
+    final void copyPropertiesTo(TextDecoration target) {
+        target.foreground = foreground; target.background = background; target.fontFamily = fontFamily;
+        target.fontSize = fontSize; target.fontWeight = fontWeight; target.fontPosture = fontPosture;
+        target.strikethrough = strikethrough; target.underline = underline; target.url = url; target.codeLanguage = codeLanguage;
     }
 
     @Override
@@ -265,10 +278,12 @@ public class TextDecoration implements Decoration {
         private String url;
         private String codeLanguage;
 
+        private FieldDecoration fieldSource;
+
         private Builder() {}
 
         public TextDecoration build() {
-            TextDecoration decoration = new TextDecoration();
+            TextDecoration decoration = fieldSource == null ? new TextDecoration() : new FieldDecoration(fieldSource.getField());
             decoration.foreground  = this.foreground;
             decoration.background  = this.background;
             decoration.fontFamily  = this.fontFamily;
@@ -283,6 +298,7 @@ public class TextDecoration implements Decoration {
         }
 
         public Builder presets() {
+            fieldSource = null;
             foreground = "black";
             background = "transparent";
             fontFamily = "System";
@@ -297,6 +313,7 @@ public class TextDecoration implements Decoration {
         }
 
         public Builder fromDecoration(TextDecoration decoration) {
+            fieldSource = decoration.getClass() == FieldDecoration.class ? (FieldDecoration) decoration : null;
             foreground = decoration.foreground;
             background = decoration.background;
             fontFamily = decoration.fontFamily;

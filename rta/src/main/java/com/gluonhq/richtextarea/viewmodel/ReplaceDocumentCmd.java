@@ -34,6 +34,9 @@ final class ReplaceDocumentCmd extends AbstractEditCmd {
     private final int rangeEnd;
     private int insertionPosition;
     private int operations;
+    private com.gluonhq.richtextarea.model.PageFormat oldPage;
+    private java.util.List<com.gluonhq.richtextarea.model.HeaderFooter> oldHeaders;
+    private com.gluonhq.richtextarea.model.DocumentAttributes oldAttributes;
 
     ReplaceDocumentCmd(Document document) { this(document, Selection.UNDEFINED); }
 
@@ -51,6 +54,7 @@ final class ReplaceDocumentCmd extends AbstractEditCmd {
     @Override public void doRedo(RichTextAreaViewModel model) {
         TextBuffer buffer = model.getTextBuffer();
         operations = 0;
+        oldPage = model.pageFormatProperty().get(); oldHeaders = model.headersFootersProperty().get(); oldAttributes = model.documentAttributesProperty().get();
         model.clearSelection();
         model.setCaretPosition(-1);
         try {
@@ -73,17 +77,26 @@ final class ReplaceDocumentCmd extends AbstractEditCmd {
                     // a newly inserted one-cell table. Keep its undoable decoration.
                     buffer.decorate(insertionPosition, insertionPosition, run.getParagraphDecoration());
                     operations++;
+                    if (run.getDecoration() instanceof TextDecoration) {
+                        buffer.decorate(insertionPosition, insertionPosition, run.getDecoration());
+                        operations++;
+                    }
                 }
                 cursor = run.getStart() + run.getLength();
             }
             if (cursor < document.getText().length()) append(buffer, document.getText().substring(cursor),
                     TextDecoration.builder().presets().build(), ParagraphDecoration.builder().presets().build());
+            if (rangeEnd < 0) {
+                model.pageFormatProperty().set(document.getPageFormat()); model.headersFootersProperty().set(java.util.List.copyOf(document.getHeadersFooters()));
+                model.documentAttributesProperty().set(document.getAttributes());
+            }
             int caret = Math.max(0, Math.min(document.getCaretPosition(), buffer.getText().length()));
             model.setCaretPosition(buffer.getInternalPosition(caret));
             model.setSelection(resultSelection.isDefined()
                     ? buffer.getInternalSelection(resultSelection) : Selection.UNDEFINED);
         } catch (RuntimeException failure) {
             while (operations > 0) { buffer.undo(); operations--; }
+            model.pageFormatProperty().set(oldPage); model.headersFootersProperty().set(oldHeaders); model.documentAttributesProperty().set(oldAttributes);
             restoreContext(model);
             model.attach();
             throw failure;
@@ -118,5 +131,6 @@ final class ReplaceDocumentCmd extends AbstractEditCmd {
     @Override public void doUndo(RichTextAreaViewModel model) {
         model.setCaretPosition(-1);
         for (int i = 0; i < operations; i++) model.getTextBuffer().undo();
+        model.pageFormatProperty().set(oldPage); model.headersFootersProperty().set(oldHeaders); model.documentAttributesProperty().set(oldAttributes);
     }
 }

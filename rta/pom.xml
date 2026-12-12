@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.gluonhq</groupId>
     <artifactId>rich-text-area</artifactId>
-    <version>3.5-RG</version>
+    <version>3.6-RG</version>
     <packaging>jar</packaging>
 
     <name>Rich Text Area</name>
@@ -206,8 +206,17 @@
              GUI contracts run in the pinned Mardexas integration build. -->
         <profile>
             <id>fork-tests</id>
+            <dependencies>
+                <dependency>
+                    <groupId>org.testfx</groupId>
+                    <artifactId>openjfx-monocle</artifactId>
+                    <version>21.0.2</version>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
             <properties>
                 <skipTests>false</skipTests>
+                <test.forkCount>1</test.forkCount>
                 <maven.test.skip>false</maven.test.skip>
             </properties>
             <build>
@@ -221,6 +230,8 @@
                                 <testInclude>com/gluonhq/richtextarea/model/DocumentPageFormatTest.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/model/ParagraphDecorationPageBreakTest.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/model/ForkFeaturesTest.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/model/ForkExtensionTest.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/ForkControlTest.java</testInclude>
                             </testIncludes>
                         </configuration>
                     </plugin>
@@ -228,7 +239,19 @@
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
                             <useModulePath>false</useModulePath>
-                            <argLine/>
+                            <forkCount>${test.forkCount}</forkCount>
+                            <reuseForks>false</reuseForks>
+                            <argLine>-Xms64m -Xmx768m -XX:MaxDirectMemorySize=128m -XX:ActiveProcessorCount=2 --enable-native-access=ALL-UNNAMED</argLine>
+                            <systemPropertyVariables>
+                                <junit.jupiter.execution.parallel.enabled>false</junit.jupiter.execution.parallel.enabled>
+                                <glass.platform>Monocle</glass.platform>
+                                <monocle.platform>Headless</monocle.platform>
+                                <prism.order>sw</prism.order>
+                                <headless.geometry>1600x1000-32</headless.geometry>
+                                <javafx.cachedir>${project.build.directory}/javafx-cache-${surefire.forkNumber}</javafx.cachedir>
+                                <java.util.prefs.userRoot>${project.build.directory}/test-prefs-${surefire.forkNumber}</java.util.prefs.userRoot>
+                                <rta.config.dir>${project.build.directory}/test-config-${surefire.forkNumber}</rta.config.dir>
+                            </systemPropertyVariables>
                         </configuration>
                     </plugin>
                 </plugins>

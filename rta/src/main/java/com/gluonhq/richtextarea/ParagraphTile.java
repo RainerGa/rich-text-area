@@ -241,7 +241,9 @@ class ParagraphTile extends HBox {
         TextAlignment[][] ta = decoration.getTableDecoration().getCellAlignment();
         for (int j = 0; j < c; j++) {
             ColumnConstraints cc = new ColumnConstraints();
-            cc.setPercentWidth(100.0 / (double) c);
+            double[] widths = decoration.getTableDecoration().getColumnWidths();
+            if (widths.length == c) cc.setPercentWidth(100.0 * widths[j] / java.util.Arrays.stream(widths).sum());
+            else cc.setPercentWidth(100.0 / (double) c);
             grid.getColumnConstraints().add(cc);
         }
         int index = 0;
@@ -289,6 +291,10 @@ class ParagraphTile extends HBox {
         Node graphicNode = null;
         if (firstFragment && graphicFactory != null) {
             graphicNode = graphicFactory.apply(indentationLevel, decoration.getGraphicType());
+        }
+        if (firstFragment) {
+            Node extra = control.getPresentation().graphic(paragraph.getStart());
+            if (extra != null) graphicNode = graphicNode == null ? extra : new HBox(3, graphicNode, extra);
         }
         double spanPrefWidth = Math.max((indentationLevel - (graphicNode == null ? 0 : 1)) * INDENT_PADDING, 0d);
 
@@ -498,6 +504,8 @@ class ParagraphTile extends HBox {
         private final Path caretShape = new Path();
         private final Path selectionShape = new Path();
         private final TextFlow textFlow = new TextFlow();
+        private final javafx.scene.Group overlayBackground = new javafx.scene.Group();
+        private final javafx.scene.Group overlayLines = new javafx.scene.Group();
         private double textFlowLayoutX, textFlowLayoutY;
 
         private final int start, end;
@@ -524,10 +532,14 @@ class ParagraphTile extends HBox {
             // berechnete Form passt nicht mehr zur Zelle und ragt ueber die
             // folgenden Zeilen hinaus. Deshalb wird die Form nach jeder
             // Layoutaenderung des TextFlows neu berechnet.
-            textFlow.layoutBoundsProperty().addListener((obs, old, nv) -> updateSelection(viewModel.getSelection()));
+            textFlow.layoutBoundsProperty().addListener((obs, old, nv) -> {
+                updateSelection(viewModel.getSelection()); updateOverlays();
+            });
 
             getChildren().addAll(textBackgroundColorPaths);
-            getChildren().addAll(selectionShape, caretShape, textFlow);
+            overlayBackground.setManaged(false); overlayBackground.setMouseTransparent(true);
+            overlayLines.setManaged(false); overlayLines.setMouseTransparent(true);
+            getChildren().addAll(overlayBackground, selectionShape, caretShape, textFlow, overlayLines);
             getStyleClass().add("layer");
             sceneProperty().addListener((obs, oldScene, newScene) -> {
                 if (newScene == null) {
@@ -565,8 +577,46 @@ class ParagraphTile extends HBox {
         textFlowLayoutX = 1d + decoration.getLeftInset();
         textFlowLayoutY = 1d + topInset;
 
-        Platform.runLater(() -> addBackgroundPathsToLayers(background));
+        Platform.runLater(() -> { addBackgroundPathsToLayers(background); updateOverlays(); });
     }
+
+        @SuppressWarnings("deprecation")
+        private void updateOverlays() {
+            overlayBackground.getChildren().clear(); overlayLines.getChildren().clear();
+            for (var range : control.getPresentation().ranges(start, end)) {
+                int from = Math.max(start, range.start()) - start;
+                int to = Math.min(end, range.end()) - start;
+                if (range.background() != null) {
+                    Path background = new Path(textFlow.rangeShape(from, to));
+                    background.setFill(range.background()); background.setStroke(null); background.setOpacity(range.opacity());
+                    background.setLayoutX(textFlowLayoutX); background.setLayoutY(textFlowLayoutY);
+                    overlayBackground.getChildren().add(background);
+                }
+                if (range.underlineStyle() != EditorPresentation.UnderlineStyle.NONE) {
+                    Path line = new Path(textFlow.underlineShape(from, to));
+                    if (range.underlineStyle() == EditorPresentation.UnderlineStyle.WAVE) {
+                        var waves = new java.util.ArrayList<javafx.scene.shape.PathElement>();
+                        double x = 0, y = 0;
+                        for (var element : line.getElements()) {
+                            if (element instanceof javafx.scene.shape.MoveTo move) {
+                                x = move.getX(); y = move.getY(); waves.add(new javafx.scene.shape.MoveTo(x, y));
+                            } else if (element instanceof javafx.scene.shape.LineTo endLine) {
+                                double target = endLine.getX();
+                                while (x < target) {
+                                    double next = Math.min(target, x + 4);
+                                    waves.add(new javafx.scene.shape.QuadCurveTo((x + next) / 2, y + 2, next, y));
+                                    x = next;
+                                }
+                            }
+                        }
+                        line.getElements().setAll(waves);
+                    } else if (range.underlineStyle() == EditorPresentation.UnderlineStyle.DASHED) line.getStrokeDashArray().setAll(3d, 2d);
+                    line.setFill(null); line.setStroke(range.foreground() == null ? javafx.scene.paint.Color.BLACK : range.foreground());
+                    line.setOpacity(range.opacity()); line.setLayoutX(textFlowLayoutX); line.setLayoutY(textFlowLayoutY);
+                    overlayLines.getChildren().add(line);
+                }
+            }
+        }
 
         void reset() {
             caretTimeline.stop();

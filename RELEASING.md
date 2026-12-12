@@ -12,7 +12,8 @@ git -C integration checkout cc3ed08826ba43f7bdb912ddeaddd1fa2885535b
 mvn -B -ntp -f integration/emoji-noto/pom.xml install
 mvn -B -ntp -f rta/pom.xml -Pfork-tests -Dmaven.source.skip=false -Dmaven.javadoc.skip=false install
 mvn -B -ntp -f samples/pom.xml verify
-mvn -B -ntp -f integration/pom.xml -Drichtextarea.version=3.5-RG verify
+python3 scripts/prepare_integration_tests.py integration
+mvn -B -ntp -f integration/pom.xml -Drichtextarea.version=3.6-RG verify
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/release_bundle.py --emoji integration/emoji-noto
 ```
@@ -27,6 +28,17 @@ Field/Style/StyleRegistry/PageFormat test classes target APIs this implementatio
 does not expose and still require porting; they are not claimed as passing.
 The pinned editor suite supplies current GUI, caret, selection, undo/redo,
 table and page-layout contracts on Linux and Windows.
+
+Library-owned GUI tests use one fresh JVM per class, with 64 MiB initial heap,
+768 MiB maximum heap, 128 MiB direct memory and two visible processors. JUnit
+execution is sequential. The integration preparation script applies the same
+limits and private JavaFX cache/preferences/configuration paths to the pinned
+suite without changing test sources, assertions, coverage rules or dependencies.
+
+Create a dedicated `release/<version>` branch from the verified current remote
+base before changing sources. Push this branch to run the Linux/Windows matrix.
+After review and successful checks, merge it into `main` and verify the exact
+main commit before tagging. Preserve the release branch for traceability.
 
 Update all three POMs and the samples' parent version together. Add release notes
 under `releases/<version>.md`. Push `main`, inspect its Build run, then push an

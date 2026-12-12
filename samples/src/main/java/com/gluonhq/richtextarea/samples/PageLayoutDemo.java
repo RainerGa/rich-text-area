@@ -26,27 +26,19 @@ package com.gluonhq.richtextarea.samples;
 
 import com.gluonhq.richtextarea.DocumentView;
 import com.gluonhq.richtextarea.RichTextArea;
-import com.gluonhq.richtextarea.Selection;
-import com.gluonhq.richtextarea.action.Action;
-import com.gluonhq.richtextarea.action.DecorateAction;
-import com.gluonhq.richtextarea.model.DecorationModel;
 import com.gluonhq.richtextarea.model.Document;
 import com.gluonhq.richtextarea.model.Field;
-import com.gluonhq.richtextarea.model.FieldDecoration;
 import com.gluonhq.richtextarea.model.Fields;
 import com.gluonhq.richtextarea.model.HeaderFooter;
 import com.gluonhq.richtextarea.model.PageFormat;
-import com.gluonhq.richtextarea.model.Paragraph;
 import com.gluonhq.richtextarea.model.ParagraphDecoration;
 import com.gluonhq.richtextarea.model.Style;
 import com.gluonhq.richtextarea.model.StyleRegistry;
 import com.gluonhq.richtextarea.model.TextDecoration;
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.beans.binding.Bindings;
 import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
-import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
@@ -60,24 +52,17 @@ import javafx.scene.control.SpinnerValueFactory;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
-import javafx.scene.control.ToggleButton;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
-import javafx.scene.paint.Color;
 import javafx.scene.text.FontWeight;
 import javafx.scene.text.TextAlignment;
 import javafx.stage.Stage;
 
-import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
 
-import static com.gluonhq.richtextarea.model.ParagraphDecoration.GraphicType.BULLETED_LIST;
 
 /**
  * This demo showcases the new page layout features of the RichTextArea control,

@@ -38,18 +38,21 @@ import java.util.Objects;
  */
 abstract class AbstractEditCmd extends com.gluonhq.richtextarea.undo.AbstractCommand<RichTextAreaViewModel> {
 
+    private com.gluonhq.richtextarea.model.DocumentAttributes attributes;
     private int caretPosition;
     Selection selection;
 
 
     protected void storeContext( RichTextAreaViewModel viewModel ) {
         Objects.requireNonNull(viewModel);
+        this.attributes = viewModel.documentAttributesProperty().get();
         this.caretPosition = viewModel.getCaretPosition();
         this.selection = viewModel.getSelection();
     }
 
     protected void restoreContext( RichTextAreaViewModel viewModel ) {
         Objects.requireNonNull(viewModel);
+        if (attributes != null) viewModel.documentAttributesProperty().set(attributes);
         viewModel.setCaretPosition(caretPosition);
         viewModel.setSelection(selection);
     }

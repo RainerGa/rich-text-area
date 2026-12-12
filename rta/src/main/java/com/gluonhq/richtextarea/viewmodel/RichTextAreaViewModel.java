@@ -51,7 +51,7 @@ import javafx.beans.property.ReadOnlyIntegerWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleObjectProperty;
-import javafx.collections.FXCollections;
+import javafx.collections.ModifiableObservableListBase;
 import javafx.collections.ObservableList;
 import javafx.scene.image.Image;
 import javafx.scene.input.Clipboard;
@@ -82,12 +82,32 @@ public class RichTextAreaViewModel {
     private BreakIterator wordIterator;
     private int undoStackSizeWhenSaved = 0;
 
-    private final ObservableList<Paragraph> paragraphList = FXCollections.observableArrayList();
+    /** Publishes one coherent paragraph change rather than one event per shifted paragraph. */
+    private static final class ParagraphList extends ModifiableObservableListBase<Paragraph> {
+        private final java.util.ArrayList<Paragraph> values = new java.util.ArrayList<>();
+        @Override public Paragraph get(int index) { return values.get(index); }
+        @Override public int size() { return values.size(); }
+        @Override protected void doAdd(int index, Paragraph paragraph) { values.add(index, paragraph); }
+        @Override protected Paragraph doSet(int index, Paragraph paragraph) { return values.set(index, paragraph); }
+        @Override protected Paragraph doRemove(int index) { return values.remove(index); }
+        private void beginUpdate() { beginChange(); }
+        private void endUpdate() { endChange(); }
+    }
+    private final ParagraphList paragraphList = new ParagraphList();
     Paragraph lastParagraph;
     private final BiFunction<Double, Boolean, Integer> getNextRowPosition;
     private final Function<Boolean, Integer> getNextTableCellPosition;
 
     /// PROPERTIES ///////////////////////////////////////////////////////////////
+
+    private final ObjectProperty<com.gluonhq.richtextarea.model.PageFormat> pageFormat =
+            new SimpleObjectProperty<>(com.gluonhq.richtextarea.model.PageFormat.builder().build());
+    private final ObjectProperty<java.util.List<com.gluonhq.richtextarea.model.HeaderFooter>> headersFooters = new SimpleObjectProperty<>(java.util.List.of());
+    private final ObjectProperty<com.gluonhq.richtextarea.model.DocumentAttributes> documentAttributes =
+            new SimpleObjectProperty<>(com.gluonhq.richtextarea.model.DocumentAttributes.EMPTY);
+    public ObjectProperty<com.gluonhq.richtextarea.model.PageFormat> pageFormatProperty() { return pageFormat; }
+    public ObjectProperty<java.util.List<com.gluonhq.richtextarea.model.HeaderFooter>> headersFootersProperty() { return headersFooters; }
+    public ObjectProperty<com.gluonhq.richtextarea.model.DocumentAttributes> documentAttributesProperty() { return documentAttributes; }
 
     // textBufferProperty
     private final ObjectProperty<TextBuffer> textBufferProperty = new SimpleObjectProperty<>(this, "textBuffer") {
@@ -482,38 +502,54 @@ public class RichTextAreaViewModel {
         return Clipboard.getSystemClipboard().hasUrl();
     }
 
+    private java.util.function.Supplier<java.util.function.Function<String,java.util.concurrent.CompletionStage<String>>> pasteTransform;
+    public void setPasteTransform(java.util.function.Supplier<java.util.function.Function<String,java.util.concurrent.CompletionStage<String>>> transform) { pasteTransform = transform; }
+    /** Applies a mediated textual paste/drop only while the original editor context remains current. */
+    public void pasteText(String text) { mediatePaste(text, () -> insertPastedText(text)); }
+    /** Mediates native rich paste and image drops as well as plain text, preserving rich data when unchanged. */
+    public void mediatePaste(String text, Runnable unchanged) {
+        var transform = pasteTransform == null ? null : pasteTransform.get();
+        if (transform == null) { unchanged.run(); return; }
+        var buffer = getTextBuffer(); long version = buffer.getRevision(); int caret = getCaretPosition(); Selection selected = getSelection();
+        try { transform.apply(text).whenComplete((value, failure) -> Platform.runLater(() -> {
+            if (failure != null || value == null || !isEditable() || getTextBuffer() != buffer || buffer.getRevision() != version
+                    || getCaretPosition() != caret || !Objects.equals(selected, getSelection())) return;
+            if (value.equals(text)) unchanged.run(); else insertPastedText(value);
+        })); } catch (RuntimeException rejected) { /* A host veto leaves clipboard and document unchanged. */ }
+    }
+    private void insertPastedText(String text) {
+        if (getSelection().isDefined()) commandManager.execute(new ReplaceCmd(text));
+        else commandManager.execute(new InsertCmd(text));
+    }
     void clipboardPaste() {
         if (clipboardHasDocument()) {
-            commandManager.execute(new PasteDocumentCmd((Document) Clipboard.getSystemClipboard().getContent(RTA_DATA_FORMAT)));
+            var document = (Document) Clipboard.getSystemClipboard().getContent(RTA_DATA_FORMAT);
+            mediatePaste(document.getText(), () -> commandManager.execute(new PasteDocumentCmd(document)));
         } else if (clipboardHasImage()) {
             final Image image = Clipboard.getSystemClipboard().getImage();
             if (image != null) {
                 String url = image.getUrl() != null ? image.getUrl() : Clipboard.getSystemClipboard().getUrl();
                 if (url != null) {
-                    commandManager.execute(new DecorateCmd(new ImageDecoration(url)));
+                    mediatePaste(url, () -> commandManager.execute(new DecorateCmd(new ImageDecoration(url))));
                 }
             }
         } else if (clipboardHasUrl()) {
             final String url = Clipboard.getSystemClipboard().getUrl();
-            if (url != null) {
+            if (url != null) mediatePaste(url, () -> {
                 if (!getSelection().isDefined()) {
                     int caret = getCaretPosition();
                     commandManager.execute(new InsertCmd(url));
                     setSelection(new Selection(caret, caret + url.length()));
                 }
                 commandManager.execute(new DecorateCmd(TextDecoration.builder().url(url).build()));
-            }
+            });
         } else {
             String text = null;
             if (clipboardHasString()) {
                 text = Clipboard.getSystemClipboard().getString();
             }
             if (text != null) {
-                if (getSelection().isDefined()) {
-                    commandManager.execute(new ReplaceCmd(text));
-                } else {
-                    commandManager.execute(new InsertCmd(text));
-                }
+                pasteText(text);
             }
         }
     }
@@ -596,43 +632,48 @@ public class RichTextAreaViewModel {
     }
 
     void updateParagraphList() {
-        long s0 = System.nanoTime();
-        List<Integer> lineFeeds = getTextBuffer().getLineFeeds();
-        int start = 0;
-        int counter = 0;
-        int oldSize = paragraphList.size();
-        for (int lfPos : lineFeeds) {
-            int end = lfPos+1;
-            if (counter < oldSize) {
-                Paragraph pg = paragraphList.get(counter);
-                if (updateParagraph(pg, start, end, getTextBuffer().getParagraphDecorationAtCaret(start))) {
-                    paragraphList.set(counter, pg);
+        paragraphList.beginUpdate();
+        try {
+            long s0 = System.nanoTime();
+            List<Integer> lineFeeds = getTextBuffer().getLineFeeds();
+            int start = 0;
+            int counter = 0;
+            int oldSize = paragraphList.size();
+            for (int lfPos : lineFeeds) {
+                int end = lfPos+1;
+                if (counter < oldSize) {
+                    Paragraph pg = paragraphList.get(counter);
+                    if (updateParagraph(pg, start, end, getTextBuffer().getParagraphDecorationAtCaret(start))) {
+                        paragraphList.set(counter, pg);
+                    }
+                } else {
+                    Paragraph pg = getParagraphAt(start, end);
+                    paragraphList.add(pg);
                 }
-            } else {
-                Paragraph pg = getParagraphAt(start, end);
-                paragraphList.add(pg);
+                start = lfPos + 1;
+                counter++;
             }
-            start = lfPos + 1;
-            counter++;
-        }
-        int tl = getTextLength();
-        if (start <= tl) {
-            if (counter < oldSize) {
-                lastParagraph = paragraphList.get(counter);
-                if (updateParagraph(lastParagraph, start, tl, getTextBuffer().getParagraphDecorationAtCaret(start))) {
-                    paragraphList.set(counter, lastParagraph);
+            int tl = getTextLength();
+            if (start <= tl) {
+                if (counter < oldSize) {
+                    lastParagraph = paragraphList.get(counter);
+                    if (updateParagraph(lastParagraph, start, tl, getTextBuffer().getParagraphDecorationAtCaret(start))) {
+                        paragraphList.set(counter, lastParagraph);
+                    }
+                } else {
+                    lastParagraph = getParagraphAt(start, tl);
+                    paragraphList.add(lastParagraph);
                 }
-            } else {
-                lastParagraph = getParagraphAt(start, tl);
-                paragraphList.add(lastParagraph);
             }
-        }
-        while (paragraphList.size() > (1+lineFeeds.size())) {
-            paragraphList.remove(paragraphList.size()-1);
-        }
-        if (LOGGER.isLoggable(Level.FINEST)) {
-            long s1 = System.nanoTime();
-            LOGGER.finest("UpdateParagraphList took "+ (s1 - s0) + "ns");
+            while (paragraphList.size() > (1+lineFeeds.size())) {
+                paragraphList.remove(paragraphList.size()-1);
+            }
+            if (LOGGER.isLoggable(Level.FINEST)) {
+                long s1 = System.nanoTime();
+                LOGGER.finest("UpdateParagraphList took "+ (s1 - s0) + "ns");
+            }
+        } finally {
+            paragraphList.endUpdate();
         }
     }
 
@@ -821,7 +862,25 @@ public class RichTextAreaViewModel {
         int caret = getTextBuffer().getText(0, caretPosition).length();
         int start = selection.isDefined() ? selection.getStart() : 0;
         int end = selection.isDefined() ? selection.getEnd() : getTextLength();
-        return new Document(getTextBuffer().getText(start, end), getTextBuffer().getDecorationModelList(start, end), caret);
+        return new Document(getTextBuffer().getText(start, end), getTextBuffer().getDecorationModelList(start, end), caret, pageFormat.get(), headersFooters.get(), documentAttributes.get());
+    }
+
+    /** Undoes one editor transaction synchronously. Must run on FX; returns false for empty history. */
+    public boolean undoImmediately() {
+        if (!Platform.isFxApplicationThread()) throw new IllegalStateException("History requires the FX thread");
+        if (!isEditable()) throw new IllegalStateException("Document is read-only");
+        if (getUndoStackSize() == 0) return false;
+        commandManager.undo();
+        return true;
+    }
+
+    /** Redoes one editor transaction synchronously. Must run on FX; returns false for empty history. */
+    public boolean redoImmediately() {
+        if (!Platform.isFxApplicationThread()) throw new IllegalStateException("History requires the FX thread");
+        if (!isEditable()) throw new IllegalStateException("Document is read-only");
+        if (getRedoStackSize() == 0) return false;
+        commandManager.redo();
+        return true;
     }
 
     /** Replaces all contents, including paragraph styles and images, as one undoable edit. */

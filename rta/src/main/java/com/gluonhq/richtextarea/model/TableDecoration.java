@@ -39,8 +39,12 @@ import java.util.Objects;
  */
 public class TableDecoration implements Decoration {
 
+    /** Preserves the serialization identity of the published 3.5-RG model. */
+    private static final long serialVersionUID = 248923628708260459L;
+
     public static final String TABLE_SEPARATOR = "table_separator";
 
+    private final double[] columnWidths;
     private final int rows;
     private final int columns;
     private final TextAlignment[][] cellAlignment;
@@ -54,6 +58,13 @@ public class TableDecoration implements Decoration {
     }
 
     public TableDecoration(int rows, int columns, TextAlignment[][] cellAlignment) {
+        this(rows, columns, cellAlignment, new double[0]);
+    }
+
+    public TableDecoration(int rows, int columns, TextAlignment[][] cellAlignment, double[] columnWidths) {
+        if (columnWidths.length != 0 && columnWidths.length != columns) throw new IllegalArgumentException("Column width count");
+        for (double width : columnWidths) if (!Double.isFinite(width) || width <= 0) throw new IllegalArgumentException("Column width");
+        this.columnWidths = columnWidths.clone();
         this.rows = rows;
         this.columns = columns;
         TextAlignment[][] defaultCellAlignment = new TextAlignment[rows][columns];
@@ -64,6 +75,9 @@ public class TableDecoration implements Decoration {
         }
         this.cellAlignment = cellAlignment != null ? cellAlignment : defaultCellAlignment;
     }
+
+    /** Returns a copy of relative column widths, or an empty array for equal widths. */
+    public double[] getColumnWidths() { return columnWidths == null ? new double[0] : columnWidths.clone(); }
 
     /**
      * Returns the number of rows that define the table
@@ -105,7 +119,7 @@ public class TableDecoration implements Decoration {
                         TextAlignment.LEFT : tableDecoration.getCellAlignment()[rowIndex][j];
             }
         }
-        return new TableDecoration(rows + 1, columns, newCellAlignment);
+        return new TableDecoration(rows + 1, columns, newCellAlignment, tableDecoration.getColumnWidths());
     }
 
     public static TableDecoration fromTableDecorationDeletingRow(TableDecoration tableDecoration, int row) {
@@ -123,7 +137,7 @@ public class TableDecoration implements Decoration {
                 newCellAlignment[rowIndex][j] = tableDecoration.getCellAlignment()[i][j];
             }
         }
-        return new TableDecoration(rows - 1, columns, newCellAlignment);
+        return new TableDecoration(rows - 1, columns, newCellAlignment, tableDecoration.getColumnWidths());
     }
 
     public static TableDecoration fromTableDecorationInsertingColumn(TableDecoration tableDecoration, int column) {
@@ -137,7 +151,10 @@ public class TableDecoration implements Decoration {
                         TextAlignment.LEFT : tableDecoration.getCellAlignment()[i][colIndex];
             }
         }
-        return new TableDecoration(rows, columns + 1, newCellAlignment);
+        double[] previous = tableDecoration.getColumnWidths();
+        double[] widths = previous.length == 0 ? previous : new double[columns + 1];
+        if (previous.length != 0) for (int c = 0; c < widths.length; c++) widths[c] = c == column ? previous[Math.min(column, columns - 1)] : previous[c > column ? c - 1 : c];
+        return new TableDecoration(rows, columns + 1, newCellAlignment, widths);
     }
 
     public static TableDecoration fromTableDecorationDeletingColumn(TableDecoration tableDecoration, int column) {
@@ -155,7 +172,10 @@ public class TableDecoration implements Decoration {
                 newCellAlignment[i][colIndex] = tableDecoration.getCellAlignment()[i][j];
             }
         }
-        return new TableDecoration(rows, columns - 1, newCellAlignment);
+        double[] previous = tableDecoration.getColumnWidths();
+        double[] widths = previous.length == 0 ? previous : new double[columns - 1];
+        if (previous.length != 0) for (int c = 0; c < widths.length; c++) widths[c] = previous[c >= column ? c + 1 : c];
+        return new TableDecoration(rows, columns - 1, newCellAlignment, widths);
     }
 
     @Override
@@ -165,12 +185,12 @@ public class TableDecoration implements Decoration {
         TableDecoration that = (TableDecoration) o;
         return rows == that.rows &&
                 columns == that.columns &&
-                Arrays.deepEquals(cellAlignment, that.cellAlignment);
+                Arrays.equals(getColumnWidths(), that.getColumnWidths()) && Arrays.deepEquals(cellAlignment, that.cellAlignment);
     }
 
     @Override
     public int hashCode() {
-        int result = Objects.hash(rows, columns);
+        int result = Objects.hash(rows, columns, Arrays.hashCode(getColumnWidths()));
         result = 31 * result + Arrays.deepHashCode(cellAlignment);
         return result;
     }

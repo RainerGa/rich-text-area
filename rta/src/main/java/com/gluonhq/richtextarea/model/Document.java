@@ -51,10 +51,14 @@ import java.util.stream.Collectors;
  */
 public class Document implements Serializable {
 
+    /** Preserves the serialization identity of the published 3.5-RG model. */
+    private static final long serialVersionUID = -8480012749457605988L;
+
     private final String text;
     private final List<DecorationModel> decorationList;
     private final int caretPosition;
     private final PageFormat pageFormat;
+    private final DocumentAttributes attributes;
     private final java.util.List<HeaderFooter> headersFooters;
 
     public Document() {
@@ -82,6 +86,12 @@ public class Document implements Serializable {
     }
 
     public Document(String text, List<DecorationModel> decorationList, int caretPosition, PageFormat pageFormat, java.util.List<HeaderFooter> headersFooters) {
+        this(text, decorationList, caretPosition, pageFormat, headersFooters, DocumentAttributes.EMPTY);
+    }
+
+    public Document(String text, List<DecorationModel> decorationList, int caretPosition, PageFormat pageFormat,
+            java.util.List<HeaderFooter> headersFooters, DocumentAttributes attributes) {
+        this.attributes = Objects.requireNonNull(attributes);
         this.text = text;
         this.decorationList = decorationList;
         this.caretPosition = caretPosition;
@@ -121,6 +131,9 @@ public class Document implements Serializable {
     public int getCaretPosition() {
         return caretPosition;
     }
+
+    /** Returns immutable metadata, including for documents serialized before 3.6-RG. */
+    public DocumentAttributes getAttributes() { return attributes == null ? DocumentAttributes.EMPTY : attributes; }
 
     /**
      * Returns the page format for this document.
@@ -174,12 +187,12 @@ public class Document implements Serializable {
         return Objects.equals(text, document.text) &&
                 Objects.equals(decorationList, document.decorationList) &&
                 Objects.equals(pageFormat, document.pageFormat) &&
-                Objects.equals(headersFooters, document.headersFooters);
+                Objects.equals(headersFooters, document.headersFooters) && Objects.equals(getAttributes(), document.getAttributes());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(text, decorationList, caretPosition, pageFormat, headersFooters);
+        return Objects.hash(text, decorationList, caretPosition, pageFormat, headersFooters, getAttributes());
     }
 
     @Override

@@ -48,6 +48,8 @@ public interface TextBuffer {
     String getText();
     String getText(int start, int end);
     int getInternalPosition(int position);
+    /** Exported UTF-16 position without materializing a document snapshot. */
+    default int getExportedPosition(int position) { return getText(0, position).length(); }
     Selection getInternalSelection(Selection selection);
     List<DecorationModel> getDecorationModelList(int start, int end);
 
@@ -89,6 +91,9 @@ public interface TextBuffer {
 
         private final String text;
         private final int position;
+        int exportedPosition, exportedLength;
+        public int getExportedPosition() { return exportedPosition; }
+        public int getExportedLength() { return exportedLength; }
 
         InsertEvent(String text, int position) {
             this.text = text;
@@ -108,10 +113,15 @@ public interface TextBuffer {
 
         private final int position;
         private final int length;
+        int exportedPosition, exportedLength;
+        public int getExportedPosition() { return exportedPosition; }
+        public int getExportedLength() { return exportedLength; }
+        DeleteEvent(int position, int length, int exportedLength) { this(position, length); this.exportedLength = exportedLength; }
 
         DeleteEvent(int position, int length) {
             this.position = position;
             this.length = length;
+            this.exportedLength = length;
         }
 
         public int getPosition() {

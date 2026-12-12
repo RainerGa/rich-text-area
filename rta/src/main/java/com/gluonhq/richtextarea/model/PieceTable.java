@@ -64,14 +64,36 @@ public final class PieceTable extends AbstractTextBuffer {
     @Override
     protected void fire(TextBuffer.Event event) {
         pieceEnds = null;
+        if (event instanceof TextBuffer.InsertEvent insert) {
+            insert.exportedPosition = getExportedPosition(insert.getPosition());
+            insert.exportedLength = getExportedPosition(insert.getPosition() + insert.getText().length()) - insert.exportedPosition;
+        } else if (event instanceof TextBuffer.DeleteEvent delete) delete.exportedPosition = getExportedPosition(delete.getPosition());
         super.fire(event);
+    }
+
+    private int[] exportedPieceEnds;
+
+    @Override public int getExportedPosition(int position) {
+        if (position < 0) throw new IllegalArgumentException("Negative position");
+        int index = firstPieceEndingAfter(position);
+        if (index >= pieces.size()) return index == 0 ? 0 : exportedPieceEnds[index - 1];
+        int before = index == 0 ? 0 : pieceEnds[index - 1];
+        int exported = index == 0 ? 0 : exportedPieceEnds[index - 1];
+        int take = position - before;
+        return exported + (take == 0 ? 0 : pieces.get(index).getUnit() instanceof TextUnit ? take : pieces.get(index).getUnit().getText().length());
     }
 
     private int firstPieceEndingAfter(int position) {
         if (pieceEnds == null) {
             pieceEnds = new int[pieces.size()];
-            int end = 0;
-            for (int i = 0; i < pieces.size(); i++) pieceEnds[i] = (end += pieces.get(i).length);
+            exportedPieceEnds = new int[pieces.size()];
+            int end = 0, exported = 0;
+            for (int i = 0; i < pieces.size(); i++) {
+                var piece = pieces.get(i);
+                pieceEnds[i] = (end += piece.length);
+                Unit unit = piece.getUnit();
+                exportedPieceEnds[i] = (exported += piece.length == 0 ? 0 : unit instanceof TextUnit ? piece.length : unit.getText().length());
+            }
         }
         int lo = 0, hi = pieceEnds.length;
         while (lo < hi) {
@@ -299,6 +321,15 @@ public final class PieceTable extends AbstractTextBuffer {
             // An empty paragraph may still carry a table or other block style.
             // Export that structure instead of silently reverting it to prose.
             mergedList.add(new DecorationModel(0, 0, getDecorationAtCaret(start), getParagraphDecorationAtCaret(start)));
+        } else if (end >= getTextLength() && !pieces.isEmpty()) {
+            // A separate empty final paragraph carries its own character and paragraph styles.
+            // Preserve that zero-length piece when exporting the document or a suffix of it.
+            Piece last = pieces.get(pieces.size() - 1);
+            if (last.length == 0 && getTextLength() > 0 && "\n".equals(getText(getTextLength() - 1, getTextLength()))) {
+                DecorationModel previous = mergedList.get(mergedList.size() - 1);
+                mergedList.add(new DecorationModel(previous.getStart() + previous.getLength(), 0,
+                        last.getDecoration(), last.getParagraphDecoration()));
+            }
         }
         return mergedList;
     }
@@ -376,6 +407,10 @@ public final class PieceTable extends AbstractTextBuffer {
 
     @Override
     public Decoration getDecorationAtCaret(int caretPosition) {
+        if (!pieces.isEmpty() && caretPosition == getTextLength()) {
+            Piece last = pieces.get(pieces.size() - 1);
+            if (last.length == 0) return last.getDecoration();
+        }
         if (caretPosition > 0 && caretPosition <= getTextLength()) {
             int index = firstPieceEndingAfter(caretPosition - 1);
             if (index < pieces.size()) return pieces.get(index).getDecoration();
@@ -678,7 +713,7 @@ class AppendCmd extends AbstractPTCmd {
     protected void doUndo(PieceTable pt) {
         if (execSuccess) {
             pt.pieces.removeAll(newPieces);
-            pt.fire(new TextBuffer.DeleteEvent(pt.getTextLength() - unitBuffer.length(), unitBuffer.length()));
+            pt.fire(new TextBuffer.DeleteEvent(pt.getTextLength() - unitBuffer.length(), unitBuffer.length(), unitBuffer.getText().length()));
             pt.textLengthProperty.set(pt.getTextLength() - unitBuffer.length());
         }
     }
@@ -724,7 +759,7 @@ class InsertCmd extends AbstractCommand<PieceTable> {
         if (execSuccess) {
             pt.pieces.add(opPieceIndex, oldPiece);
             pt.pieces.removeAll(newPieces);
-            pt.fire(new TextBuffer.DeleteEvent(insertPosition, unitBuffer.length()));
+            pt.fire(new TextBuffer.DeleteEvent(insertPosition, unitBuffer.length(), unitBuffer.getText().length()));
             pt.textLengthProperty.set(pt.getTextLength() - unitBuffer.length());
         }
     }
@@ -777,6 +812,7 @@ class DeleteCmd extends AbstractCommand<PieceTable> {
 
     private final int deletePosition;
     private int length;
+    private int exportedLength;
 
     private boolean execSuccess = false;
     private int pieceIndex = -1;
@@ -799,10 +835,8 @@ class DeleteCmd extends AbstractCommand<PieceTable> {
             pt.pieces.addAll(pieceIndex, oldPieces);
             pt.pieces.removeAll(newPieces);
 
-            String text = oldPieces.stream()
-              .map(Piece::getInternalText)
-              .reduce( "", (id, s) -> id + s );
             pt.textLengthProperty.set(pt.getTextLength() + length);
+            String text = UnitBuffer.convertTextToUnits(pt.getText(deletePosition, deletePosition + length)).getInternalText();
             pt.fire(new TextBuffer.InsertEvent(text, deletePosition));
         }
     }
@@ -819,6 +853,7 @@ class DeleteCmd extends AbstractCommand<PieceTable> {
         }
 
         int endPosition = deletePosition + length;
+        exportedLength = pt.getExportedPosition(endPosition) - pt.getExportedPosition(deletePosition);
 
         final int[] startPieceIndex = new int[1];
         final List<Piece> additions = new ArrayList<>(); // start and end pieces
@@ -857,7 +892,7 @@ class DeleteCmd extends AbstractCommand<PieceTable> {
             pt.pieces.addAll(pieceIndex, newPieces);
             pt.pieces.removeAll(oldPieces);
             pt.textLengthProperty.set(pt.getTextLength() - length);
-            pt.fire(new TextBuffer.DeleteEvent(deletePosition, length));
+            pt.fire(new TextBuffer.DeleteEvent(deletePosition, length, exportedLength));
             execSuccess = true;
         }
     }
@@ -897,11 +932,11 @@ class ImageDecorateCmd extends AbstractCommand<PieceTable> {
         if (execSuccess) {
             if (newPiece != null) {
                 pt.pieces.removeAll(newPiece);
-                pt.fire(new TextBuffer.DeleteEvent(pt.getTextLength() - 1, unitBuffer.length()));
+                pt.fire(new TextBuffer.DeleteEvent(pt.getTextLength() - 1, unitBuffer.length(), unitBuffer.getText().length()));
             } else {
                 pt.pieces.add(opPieceIndex, oldPiece);
                 pt.pieces.removeAll(newPieces);
-                pt.fire(new TextBuffer.DeleteEvent(insertPosition, unitBuffer.length()));
+                pt.fire(new TextBuffer.DeleteEvent(insertPosition, unitBuffer.length(), unitBuffer.getText().length()));
             }
             pt.textLengthProperty.set(pt.getTextLength() - 1);
         }
@@ -989,6 +1024,25 @@ class TextDecorateCmd extends AbstractCommand<PieceTable> {
 
     @Override
     protected void doRedo(PieceTable pt) {
+        if (start == end && start == pt.getTextLength()) {
+            // Preserve the typing style of an explicitly represented empty final paragraph.
+            // It needs a real undoable piece, not only the transient caret decoration.
+            ParagraphDecoration paragraph = pt.getParagraphDecorationAtCaret(start);
+            pieceIndex = pt.pieces.size();
+            oldPieces = new ArrayList<>();
+            if (!pt.pieces.isEmpty() && pt.pieces.get(pt.pieces.size() - 1).length == 0) {
+                oldPieces.add(pt.pieces.get(--pieceIndex));
+            }
+            // A style-only piece must not add zero-length entries to the append buffer:
+            // its cumulative-position index resolves actual text units at these offsets.
+            newPieces = List.of(new Piece(pt, Piece.BufferType.ADDITION,
+                    pt.additionBuffer.length(), 0, decoration, paragraph));
+            pt.pieces.addAll(pieceIndex, newPieces);
+            pt.pieces.removeAll(oldPieces);
+            pt.fire(new TextBuffer.DecorateEvent(start, end, decoration));
+            execSuccess = true;
+            return;
+        }
         if (!PieceTable.inRange(start, 0, pt.getTextLength())) {
             throw new IllegalArgumentException("Position " + start + " is outside of text bounds [0, " + pt.getTextLength() + ")");
         }

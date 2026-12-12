@@ -30,7 +30,9 @@ package com.gluonhq.richtextarea.model;
 
 import com.gluonhq.emoji.Emoji;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.RandomAccess;
 import java.util.Collection;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -63,6 +65,67 @@ public class UnitBuffer {
     final List<Unit> unitList;
     volatile boolean dirty = true;
     private String internalText = "";
+    private int[] unitEnds = new int[0];
+    private int indexedUnits;
+    private int dynamicUnits;
+
+    private static boolean fixedLength(Unit unit) {
+        // EmojiUnit wraps mutable Emoji metadata, including its empty/nonempty state.
+        return unit != null && (unit.getClass() == TextUnit.class
+                || unit.getClass() == ImageUnit.class || unit.getClass() == BlockUnit.class);
+    }
+
+    /** Tracks mutations through iterators and sublists as well as direct buffer methods. */
+    private final class TrackedUnits extends AbstractList<Unit> implements RandomAccess {
+        private final ArrayList<Unit> values;
+        TrackedUnits(Collection<Unit> source) {
+            values = new ArrayList<>(source);
+            for (Unit unit : source) if (!fixedLength(unit)) dynamicUnits++;
+        }
+        @Override public Unit get(int index) { return values.get(index); }
+        @Override public int size() { return values.size(); }
+        private void changed(int index) {
+            indexedUnits = Math.min(indexedUnits, index);
+            dirty = true;
+        }
+        @Override public Unit set(int index, Unit value) {
+            Unit previous = values.set(index, value);
+            if (!fixedLength(previous)) dynamicUnits--;
+            if (!fixedLength(value)) dynamicUnits++;
+            changed(index);
+            return previous;
+        }
+        @Override public void add(int index, Unit value) {
+            values.add(index, value);
+            if (!fixedLength(value)) dynamicUnits++;
+            modCount++;
+            changed(index);
+        }
+        @Override public Unit remove(int index) {
+            Unit previous = values.remove(index);
+            if (!fixedLength(previous)) dynamicUnits--;
+            modCount++;
+            changed(index);
+            return previous;
+        }
+        @Override protected void removeRange(int fromIndex, int toIndex) {
+            for (Unit unit : values.subList(fromIndex, toIndex)) if (!fixedLength(unit)) dynamicUnits--;
+            values.subList(fromIndex, toIndex).clear();
+            modCount++;
+            changed(fromIndex);
+        }
+    }
+
+    private void indexUnits() {
+        int size = unitList.size();
+        if (unitEnds.length < size) unitEnds = java.util.Arrays.copyOf(unitEnds, Math.max(size, Math.max(16, unitEnds.length * 2)));
+        int end = indexedUnits == 0 ? 0 : unitEnds[indexedUnits - 1];
+        while (indexedUnits < size) {
+            Unit unit = unitList.get(indexedUnits);
+            if (!unit.isEmpty()) end += unit.length();
+            unitEnds[indexedUnits++] = end;
+        }
+    }
 
     public UnitBuffer() {
         this(List.of());
@@ -73,7 +136,7 @@ public class UnitBuffer {
     }
 
     public UnitBuffer(Collection<Unit> units) {
-        unitList = new ArrayList<>(units);
+        unitList = new TrackedUnits(units);
     }
 
     /**
@@ -213,13 +276,29 @@ public class UnitBuffer {
      * @return the unit that has this range or an empty TextUnit
      */
     public Unit getUnitWithRange(int start, int end) {
-        int accum = 0;
-        for (Unit unit : unitList) {
-            if (unit.isEmpty()) continue;
-            if (accum <= start && end <= accum + unit.length()) {
-                return unit;
+        // User implementations can change their length without a list mutation.
+        if (dynamicUnits != 0) {
+            int position = 0;
+            for (Unit unit : unitList) {
+                if (unit.isEmpty()) continue;
+                if (position <= start && end <= position + unit.length()) return unit;
+                position += unit.length();
             }
-            accum += unit.length();
+            return new TextUnit("");
+        }
+        indexUnits();
+        int low = 0, high = unitList.size();
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (unitEnds[middle] < end) low = middle + 1;
+            else high = middle;
+        }
+        for (int index = low; index < unitList.size(); index++) {
+            Unit unit = unitList.get(index);
+            if (unit.isEmpty()) continue;
+            int previousEnd = index == 0 ? 0 : unitEnds[index - 1];
+            if (previousEnd <= start && end <= unitEnds[index]) return unit;
+            break;
         }
         return new TextUnit("");
     }

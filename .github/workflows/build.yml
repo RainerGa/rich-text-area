@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
     branches: [main]
   workflow_call:
@@ -46,6 +46,7 @@ jobs:
         shell: bash
         run: |
           version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("rta/pom.xml").findtext("{*}version"))')
+          python3 scripts/prepare_integration_tests.py integration
           mvn -B -ntp -f integration/pom.xml "-Drichtextarea.version=$version" verify
       - name: Test release packaging
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'

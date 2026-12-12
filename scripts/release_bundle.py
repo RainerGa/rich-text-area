@@ -41,7 +41,7 @@ def bundle(root, emoji):
         for name, path in files.items():
             group, artifact, artifact_version = ('de/richmarkdown', 'emoji-noto', dependency) if name.startswith('emoji-') else ('com/gluonhq', 'rich-text-area', release)
             archive.write(path, f'repository/{group}/{artifact}/{artifact_version}/{name}')
-        for name in ('README.md', 'LICENSE', 'RELEASING.md', f'releases/{release}.md'):
+        for name in ('README.md', 'LICENSE', 'RELEASING.md', 'EXTENSIONS.md', f'releases/{release}.md'):
             archive.write(root / name, name)
         # Exact dependency sources and notices accompany the binary; no local build output.
         archive.write(emoji / 'pom.xml', 'sources/emoji-noto/pom.xml')

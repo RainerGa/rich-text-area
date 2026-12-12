@@ -19,7 +19,7 @@ class ReleaseBundleTest(unittest.TestCase):
             with zipfile.ZipFile(parent / name, 'w') as archive:
                 archive.writestr('example', 'content')
         (root / 'releases').mkdir()
-        for name in ('README.md', 'LICENSE', 'RELEASING.md', 'releases/3.5-RG.md'):
+        for name in ('README.md', 'LICENSE', 'RELEASING.md', 'EXTENSIONS.md', 'releases/3.5-RG.md'):
             (root / name).write_text('documentation')
         return root, emoji
 
@@ -31,6 +31,7 @@ class ReleaseBundleTest(unittest.TestCase):
                 self.assertIn('repository/com/gluonhq/rich-text-area/3.5-RG/rich-text-area-3.5-RG.jar', zipped.namelist())
                 self.assertIn('repository/de/richmarkdown/emoji-noto/1/emoji-noto-1.pom', zipped.namelist())
                 self.assertEqual(b'original notice', zipped.read('sources/emoji-noto/src/main/resources/LICENSE'))
+                self.assertIn('EXTENSIONS.md', zipped.namelist())
                 self.assertFalse(any('/target/' in name for name in zipped.namelist()))
             self.assertEqual(7, len((archive.parent / 'SHA256SUMS').read_text().splitlines()))
 

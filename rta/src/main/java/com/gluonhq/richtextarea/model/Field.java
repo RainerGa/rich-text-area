@@ -55,7 +55,8 @@ public abstract class Field {
         DOCUMENT_SUBJECT,
         FILENAME,
         USER_NAME,
-        VARIABLE
+        VARIABLE,
+        PLUGIN_FIELD
     }
 
     /**

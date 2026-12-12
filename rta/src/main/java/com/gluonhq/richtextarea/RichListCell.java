@@ -80,6 +80,7 @@ class RichListCell extends ListCell<Paragraph> {
     private Object renderedBuffer;
     private long renderedRevision = -1;
     private long renderedImageRevision = -1;
+    private long renderedOverlayRevision = -1;
     private Paragraph renderedParagraph;
     private int renderedStart, renderedEnd;
     private Object renderedDecoration;
@@ -173,6 +174,7 @@ class RichListCell extends ListCell<Paragraph> {
             var buffer = richTextAreaSkin.getViewModel().getTextBuffer();
             Object tone = richTextAreaSkin.getSkinnable().getSkinTone();
             if (buffer == renderedBuffer && buffer.getRevision() >= 0 && buffer.getRevision() == renderedRevision
+                    && renderedOverlayRevision == richTextAreaSkin.getSkinnable().getPresentation().getRevision()
                     && renderedImageRevision == richTextAreaSkin.getImageRevision()
                     && item == renderedParagraph && item.getStart() == renderedStart && item.getEnd() == renderedEnd
                     && java.util.Objects.equals(item.getDecoration(), renderedDecoration)
@@ -180,6 +182,7 @@ class RichListCell extends ListCell<Paragraph> {
                 paragraphTile.updateLayout();
                 return;
             }
+            renderedOverlayRevision = richTextAreaSkin.getSkinnable().getPresentation().getRevision();
             renderedImageRevision = richTextAreaSkin.getImageRevision();
             renderedBuffer = buffer; renderedRevision = buffer.getRevision(); renderedParagraph = item;
             renderedStart = item.getStart(); renderedEnd = item.getEnd(); renderedDecoration = item.getDecoration(); renderedSkinTone = tone;
@@ -250,6 +253,8 @@ class RichListCell extends ListCell<Paragraph> {
             if (fragments.isEmpty()) {
                 fragments.add(zeroWidthLinefeed());
             }
+            var painted = overlayFragments(fragments, item.getStart());
+            fragments.clear(); fragments.addAll(painted);
             paragraphTile.setParagraph(item, fragments, positions, backgroundIndexRanges);
             setGraphic(paragraphTile);
             // required: update caret and selection
@@ -262,6 +267,39 @@ class RichListCell extends ListCell<Paragraph> {
         }
     }
 
+    private ArrayList<Node> overlayFragments(java.util.List<Node> source, int start) {
+        var result = new ArrayList<Node>(); int position = start;
+        var presentation = richTextAreaSkin.getSkinnable().getPresentation();
+        for (Node node : source) {
+            if (!(node instanceof Text original)) { result.add(node); position++; continue; }
+            String content = original.getText();
+            int end = position + content.length();
+            var ranges = presentation.ranges(position, end);
+            if (ranges.isEmpty()) { result.add(node); position = end; continue; }
+            var points = new java.util.TreeSet<Integer>(); points.add(position); points.add(end);
+            for (var range : ranges) { points.add(Math.max(position, range.start())); points.add(Math.min(end, range.end())); }
+            int from = position;
+            for (int to : points.tailSet(position, false)) {
+                Text text = new Text(content.substring(from - position, to - position));
+                text.setFont(original.getFont()); text.setFill(original.getFill());
+                text.setUnderline(original.isUnderline()); text.setStrikethrough(original.isStrikethrough());
+                text.setCursor(original.getCursor()); text.setOnMouseClicked(original.getOnMouseClicked());
+                // Preserve installed link handlers and table-cell ownership while splitting visual runs.
+                text.addEventHandler(MouseEvent.MOUSE_CLICKED, original::fireEvent);
+                text.getProperties().putAll(original.getProperties());
+                for (var range : ranges) if (range.start() <= from && range.end() >= to) {
+                    if (range.foreground() != null) text.setFill(range.foreground());
+                    if (range.strikethrough()) text.setStrikethrough(true);
+                    text.setOpacity(range.opacity());
+                    if (!range.tooltip().isEmpty()) javafx.scene.control.Tooltip.install(text, new javafx.scene.control.Tooltip(range.tooltip()));
+                }
+                result.add(text); from = to;
+            }
+            position = end;
+        }
+        return result;
+    }
+
     private Node buildNode(Unit unit, TextDecoration decoration) {
         if (unit instanceof TextUnit) {
             return buildText(unit.getText(), decoration);
@@ -269,7 +307,7 @@ class RichListCell extends ListCell<Paragraph> {
             Block block = ((BlockUnit) unit).getBlock();
             Text text = buildText(block.getContent(), decoration);
             text.setTextOrigin(VPos.TOP);
-            return new Group(text);
+            var object = new Group(text); object.getProperties().put("rta.object", block.getContent()); return object;
         } else if (unit instanceof EmojiUnit) {
             Emoji emoji = ((EmojiUnit) unit).getEmoji();
             EmojiSkinTone tone = richTextAreaSkin.getSkinnable().getSkinTone();
@@ -323,6 +361,7 @@ class RichListCell extends ListCell<Paragraph> {
         text.setFont(font);
         String url = decoration.getURL();
         if (url != null) {
+            text.getProperties().put("rta.link", url);
             text.setUnderline(true);
             text.setFill(Color.BLUE);
             text.setCursor(Cursor.HAND);
@@ -344,6 +383,7 @@ class RichListCell extends ListCell<Paragraph> {
     private ImageView buildImage(ImageDecoration imageDecoration) {
         Image image = richTextAreaSkin.loadImage(imageDecoration.getUrl());
         final ImageView imageView = new ImageView(image);
+        imageView.getProperties().put("rta.object", imageDecoration.getUrl());
         if (image.getProgress() < 1 || image.isError()) imageView.setFitHeight(32);
         // TODO Create resizable ImageView
         if (imageDecoration.getWidth() > -1 && imageDecoration.getHeight() > -1) {
