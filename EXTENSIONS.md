@@ -1,4 +1,4 @@
-# Fork extension API / Erweiterungs-API (3.6-RG)
+# Fork extension API / Erweiterungs-API (3.7-RG)
 
 ## English
 
@@ -91,7 +91,7 @@ Unterklassen vor Methodenaufrufen ab. Für Feldauswertung und Stilvererbung gelt
 weiterhin die experimentellen Grenzen der Release-Hinweise.
 
 
-## Scrollable viewport (unreleased) / Scrollbare Ansicht (unveröffentlicht)
+## Scrollable viewport / Scrollbare Ansicht
 
 Call `RichTextArea.enableViewportLayout()` on the FX thread for a control in a
 fixed viewport. Plain rows reuse their text nodes. The first call to
