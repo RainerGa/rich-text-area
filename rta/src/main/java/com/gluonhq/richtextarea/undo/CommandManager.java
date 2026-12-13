@@ -75,7 +75,7 @@ public class CommandManager<T> {
             cmd.redo(context);
             undoStack.push(cmd);
             end();
-            LOGGER.log(Level.FINE, "Redo: " + this);
+            LOGGER.log(Level.FINE, () -> "Redo: " + this);
         }
     }
 

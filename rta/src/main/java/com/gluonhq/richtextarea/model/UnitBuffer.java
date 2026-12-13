@@ -165,6 +165,14 @@ public class UnitBuffer {
         return this.internalText;
     }
 
+    String internalSlice(int from, int to) {
+        return getInternalText().substring(from, to);
+    }
+
+    char internalCharAt(int offset) {
+        return getInternalText().charAt(offset);
+    }
+
     /**
      * Gets the internal length of the unit buffer. Useful for Piece operations
      * @return an integer value of the internal number of positions that the unit spans

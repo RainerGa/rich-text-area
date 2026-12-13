@@ -40,6 +40,46 @@ public class PieceTableTests {
     private static final Document FACE_MODEL = new Document("Original Text");
 
     @Test
+    void lineIndexAndRangeSurviveStructuralEditsAndAtomicUnits() {
+        var table = new PieceTable(new Document("abc\ndef 😀 ghi\n"));
+        Assertions.assertEquals(java.util.List.of(3, 13), table.getLineFeeds());
+        table.insert("X\nY\n", 2);
+        Assertions.assertEquals(java.util.List.of(3, 5, 7, 17), table.getLineFeeds());
+        Assertions.assertEquals("Y\nc\nde", table.getText(4, 10));
+        int emojiStart = table.getInternalPosition(table.getText().indexOf("😀"));
+        Assertions.assertEquals("😀", table.getText(emojiStart, emojiStart + 1));
+        Assertions.assertEquals(emojiStart, table.getInternalPosition(table.getExportedPosition(emojiStart) + 1));
+
+        table.delete(2, 9);
+        Assertions.assertEquals(java.util.List.of(8), table.getLineFeeds());
+        table.undo();
+        Assertions.assertEquals(java.util.List.of(3, 5, 7, 17), table.getLineFeeds());
+        table.undo();
+        Assertions.assertEquals(java.util.List.of(3, 13), table.getLineFeeds());
+        table.redo();
+        Assertions.assertEquals(java.util.List.of(3, 5, 7, 17), table.getLineFeeds());
+        table.append("tail\n");
+        Assertions.assertEquals(java.util.List.of(3, 5, 7, 17, 22), table.getLineFeeds());
+        table.undo();
+        Assertions.assertEquals(table.getTextLength(), table.getCharacterIterator().getEndIndex());
+        Assertions.assertEquals(java.util.List.of(3, 5, 7, 17), table.getLineFeeds());
+    }
+
+    @Test
+    void redoRestoresTheSameAppendedPiecesWithoutGrowingTheBuffer() {
+        var table = new PieceTable(new Document("abc"));
+        table.insert("😀\n", table.getTextLength());
+        int appendedSize = table.additionBuffer.length();
+        for (int i = 0; i < 10; i++) {
+            table.undo();
+            Assertions.assertEquals("abc", table.getText());
+            table.redo();
+            Assertions.assertEquals("abc😀\n", table.getText());
+            Assertions.assertEquals(appendedSize, table.additionBuffer.length());
+        }
+    }
+
+    @Test
     @DisplayName("Original text is intact")
     public void originalTextIntact() {
         PieceTable pt = new PieceTable(FACE_MODEL);

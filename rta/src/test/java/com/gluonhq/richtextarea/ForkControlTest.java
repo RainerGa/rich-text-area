@@ -45,6 +45,71 @@ class ForkControlTest {
             assertEquals(cached, skin().measureParagraphHeight(paragraph, 0), .01);
         }
     }
+    @Test void pagedViewportMaterializesOnlyNearbyPagesAndFollowsFarCaret() throws Exception {
+        var view = new DocumentView[1];
+        fx(() -> {
+            control.getSkin().dispose();
+            view[0] = new DocumentView();
+            control = view[0].getEditor();
+            control.enableViewportLayout();
+            stage.getScene().setRoot(new StackPane(view[0]));
+            stage.getScene().getRoot().applyCss();
+            stage.getScene().getRoot().layout();
+            view[0].setPageFormat(PageFormat.builder().margins(new javafx.geometry.Insets(300, 60, 300, 60)).build());
+            var model = skin().getViewModel();
+            model.openImmediately(new Document("A short printable paragraph.\n".repeat(1600)));
+            view[0].relayout();
+            stage.getScene().getRoot().layout();
+            assertEquals(1601, model.getParagraphList().size());
+            assertTrue(view[0].getPageCount() >= 20, () -> "Pages: " + view[0].getPageCount());
+            assertTrue(view[0].getPages().size() <= 6);
+            var first = view[0].getPages().getFirst();
+            double stride = view[0].getPageFormat().getHeight() + view[0].getPageGap();
+            var far = view[0].getPageAtPoint(new javafx.geometry.Point2D(first.getLayoutX() + 10, stride * 12 + 10));
+            assertNotNull(far);
+            assertEquals(13, far.getPageNumber());
+            assertFalse(view[0].getPages().contains(far));
+            assertNull(view[0].getPageAtPoint(new javafx.geometry.Point2D(first.getLayoutX() + 10,
+                    stride * 12 - view[0].getPageGap() / 2)));
+            model.setCaretPosition(model.getTextLength());
+        });
+        fx(() -> {
+            stage.getScene().getRoot().layout();
+            assertEquals(view[0].getPageCount(), view[0].getPages().getLast().getPageNumber());
+            assertTrue(view[0].getPages().size() <= 6);
+            view[0].getScrollPane().setVvalue(0);
+            stage.getScene().getRoot().layout();
+            assertEquals(1, view[0].getPages().getFirst().getPageNumber());
+            assertTrue(view[0].getPages().size() <= 6);
+        });
+    }
+
+    @Test void viewportUpdatesLocalContentAndShiftsVisibleCaretRanges() throws Exception {
+        fx(() -> {
+            control.enableViewportLayout();
+            var model = skin().getViewModel();
+            var buffer = model.getTextBuffer();
+            var third = skin().getParagraphs().get(2);
+            assertEquals(6, skin().getParagraphs().get(1).getStart());
+
+            model.setCaretPosition(2);
+            control.fireEvent(new javafx.scene.input.KeyEvent(javafx.scene.input.KeyEvent.KEY_TYPED,
+                    "X", "", javafx.scene.input.KeyCode.UNDEFINED, false, false, false, false));
+            control.layout();
+            assertEquals(7, skin().getParagraphs().get(1).getStart());
+            assertTrue(control.lookupAll(".text-flow").stream()
+                    .filter(javafx.scene.text.TextFlow.class::isInstance)
+                    .map(javafx.scene.text.TextFlow.class::cast)
+                    .anyMatch(flow -> flow.getChildren().stream().filter(javafx.scene.text.Text.class::isInstance)
+                            .map(javafx.scene.text.Text.class::cast).map(javafx.scene.text.Text::getText)
+                            .collect(java.util.stream.Collectors.joining()).equals("fiXrst")));
+            assertTrue(control.lookupAll(".paragraph-tile").stream().anyMatch(node ->
+                    node instanceof ParagraphTile tile && tile.getRangeStart() == third.getStart()));
+            model.setCaretPosition(third.getStart());
+            assertEquals(buffer.getExportedPosition(third.getStart()), control.getCaretPosition());
+        });
+    }
+
     @Test void viewportMeasuresOnFirstReadAndKeepsObserversCurrent() throws Exception {
         fx(() -> {
             control.enableViewportLayout();

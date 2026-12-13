@@ -66,6 +66,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -155,8 +157,12 @@ public class DocumentView extends Pane {
         }
     };
 
-    private final Consumer<TextBuffer.Event> textBufferChangeListener =
-            event -> scheduleRelayout(getEventStart(event));
+    private final Consumer<TextBuffer.Event> textBufferChangeListener = event -> {
+        int start = getEventStart(event);
+        int end = event instanceof TextBuffer.DecorateEvent decorate ? decorate.getEnd() : start;
+        if (this.relayoutContentChanged.get()) end = Integer.MAX_VALUE;
+        scheduleRelayout(start, end, true);
+    };
     private final ChangeListener<TextBuffer> textBufferListener = (obs, oldBuffer, newBuffer) -> {
         if (oldBuffer != null) {
             oldBuffer.removeChangeListener(textBufferChangeListener);
@@ -175,15 +181,20 @@ public class DocumentView extends Pane {
         }
     };
     private final ChangeListener<Number> caretPositionListener =
-            (obs, oldPosition, newPosition) -> Platform.runLater(this::scrollCaretIntoView);
+            (obs, oldPosition, newPosition) -> scheduleCaretScroll();
     private final EventHandler<KeyEvent> keyPressedFilter = event -> forwardKeyEvent(event, true);
     private final EventHandler<KeyEvent> keyTypedFilter = event -> forwardKeyEvent(event, false);
 
-    private final List<PageView> pages = new ArrayList<>();
+    private static final int PAGE_OVERSCAN = 2;
+    private List<List<PageFragment>> pageLayout = List.of();
+    private final NavigableMap<Integer, PageView> renderedPages = new TreeMap<>();
+    private boolean updatingViewport;
+    private boolean caretScrollPending;
     private final AtomicBoolean layoutInProgress = new AtomicBoolean(false);
     private final AtomicBoolean relayoutScheduled = new AtomicBoolean(false);
     private final AtomicBoolean relayoutContentChanged = new AtomicBoolean(false);
     private final AtomicInteger relayoutDirtyStart = new AtomicInteger(Integer.MAX_VALUE);
+    private final AtomicInteger relayoutDirtyEnd = new AtomicInteger(-1);
 
     public DocumentView() {
         initialize();
@@ -325,7 +336,7 @@ public class DocumentView extends Pane {
     }
 
     List<PageView> getPages() {
-        return pages;
+        return List.copyOf(renderedPages.values());
     }
 
     ScrollPane getScrollPane() {
@@ -340,16 +351,16 @@ public class DocumentView extends Pane {
      * Forces a full re-layout of the pages from the current document state.
      */
     public void relayout() {
-        relayoutFrom(0, false);
+        relayoutFrom(0, -1, false);
     }
 
-    private void relayoutFrom(int dirtyStart, boolean contentChanged) {
+    private void relayoutFrom(int dirtyStart, int dirtyEnd, boolean contentChanged) {
         if (layoutInProgress.getAndSet(true)) {
             return;
         }
         try {
             ensureEditor();
-            doRelayout(dirtyStart, contentChanged);
+            doRelayout(dirtyStart, dirtyEnd, contentChanged);
         } finally {
             layoutInProgress.set(false);
         }
@@ -397,6 +408,7 @@ public class DocumentView extends Pane {
         });
 
         scrollPane.viewportBoundsProperty().addListener((obs, ov, nv) -> repositionPages());
+        scrollPane.vvalueProperty().addListener((obs, ov, nv) -> repositionPages());
 
         zoomProperty.addListener((obs, ov, nv) -> scheduleRelayout());
         pageFormatProperty.addListener((obs, ov, nv) -> {
@@ -409,25 +421,21 @@ public class DocumentView extends Pane {
     }
 
     private void scheduleRelayout() {
-        scheduleRelayout(0, false);
+        scheduleRelayout(0, -1, false);
     }
 
-    private void scheduleRelayout(int dirtyStart) {
-        scheduleRelayout(dirtyStart, true);
-    }
-
-    private void scheduleRelayout(int dirtyStart, boolean contentChanged) {
+    private void scheduleRelayout(int dirtyStart, int dirtyEnd, boolean contentChanged) {
         relayoutDirtyStart.accumulateAndGet(Math.max(0, dirtyStart), Math::min);
-        if (contentChanged) {
-            relayoutContentChanged.set(true);
-        }
+        relayoutDirtyEnd.accumulateAndGet(dirtyEnd, Math::max);
+        if (contentChanged) relayoutContentChanged.set(true);
         if (relayoutScheduled.compareAndSet(false, true)) {
             Platform.runLater(() -> {
                 int earliestDirtyStart = relayoutDirtyStart.getAndSet(Integer.MAX_VALUE);
+                int latestDirtyEnd = relayoutDirtyEnd.getAndSet(-1);
                 boolean layoutContentChanged = relayoutContentChanged.getAndSet(false);
                 relayoutScheduled.set(false);
                 relayoutFrom(earliestDirtyStart == Integer.MAX_VALUE ? 0 : earliestDirtyStart,
-                        layoutContentChanged);
+                        latestDirtyEnd, layoutContentChanged);
             });
         }
     }
@@ -525,7 +533,7 @@ public class DocumentView extends Pane {
 
     // ---------------------------------------------------------------- layout
 
-    private void doRelayout(int dirtyStart, boolean contentChanged) {
+    private void doRelayout(int dirtyStart, int dirtyEnd, boolean contentChanged) {
         PageFormat format = getPageFormat();
         if (format == null || viewModel == null || skin == null) {
             clearPages();
@@ -541,12 +549,15 @@ public class DocumentView extends Pane {
         // Paragraphs sorted by document position (real measurement, no estimates)
         List<Paragraph> paragraphs = skin.getParagraphs();
         List<List<PageFragment>> pagesData = computePages(paragraphs, contentWidth, contentHeight,
-                dirtyStart, contentChanged);
+                dirtyStart, dirtyEnd, contentChanged);
 
-        renderPages(pagesData, contentWidth, contentHeight, zoom, dirtyStart);
+        skin.textFlowPrefWidthProperty.unbind();
+        skin.textFlowPrefWidthProperty.set(contentWidth);
+        List<List<PageFragment>> previousLayout = pageLayout;
+        pageLayout = pagesData;
         setTotalPages(pagesData.size());
-        repositionPages();
-        Platform.runLater(this::scrollCaretIntoView);
+        repositionPages(previousLayout);
+        scheduleCaretScroll();
     }
 
     /**
@@ -559,8 +570,25 @@ public class DocumentView extends Pane {
      */
     private List<List<PageFragment>> computePages(List<Paragraph> paragraphs,
                                                   double contentWidth, double contentHeight,
-                                                  int dirtyStart, boolean contentChanged) {
-        List<List<PageFragment>> pages = new ArrayList<>();
+                                                  int dirtyStart, int dirtyEnd, boolean contentChanged) {
+        int firstPage = 0;
+        int firstParagraph = 0;
+        if (contentChanged && dirtyStart > 0 && !pageLayout.isEmpty() && !paragraphs.isEmpty()) {
+            int dirtyParagraph = findParagraphIndex(paragraphs, dirtyStart);
+            int dirtyParagraphStart = paragraphs.get(dirtyParagraph).getStart();
+            // The first changed line may newly fit at the bottom of the previous page.
+            firstPage = Math.max(0, pageIndexAtCaret(dirtyParagraphStart) - 1);
+            while (firstPage > 0) {
+                PageFragment first = pageLayout.get(firstPage).getFirst();
+                if (first.start == first.paragraph.getStart()) {
+                    firstParagraph = findParagraphIndex(paragraphs, first.start);
+                    if (paragraphs.get(firstParagraph) == first.paragraph) break;
+                }
+                firstPage--;
+                firstParagraph = 0;
+            }
+        }
+        List<List<PageFragment>> pages = new ArrayList<>(pageLayout.subList(0, firstPage));
         List<PageFragment> currentPage = new ArrayList<>();
         double currentY = 0;
 
@@ -569,7 +597,8 @@ public class DocumentView extends Pane {
         int openEnd = -1;
         double openY = 0;
 
-        for (Paragraph p : paragraphs) {
+        for (int index = firstParagraph; index < paragraphs.size(); index++) {
+            Paragraph p = paragraphs.get(index);
             ParagraphDecoration decoration = p.getDecoration();
             if (decoration != null && decoration.isPageBreakBefore() && !currentPage.isEmpty()) {
                     closeOpenFragment(currentPage, openPara, openStart, openEnd, openY, currentY);
@@ -579,7 +608,7 @@ public class DocumentView extends Pane {
                 currentY = 0;
             }
 
-            List<Line> lines = measureLines(p, contentWidth, dirtyStart, contentChanged);
+            List<Line> lines = measureLines(p, contentWidth, dirtyStart, dirtyEnd, contentChanged);
             for (Line line : lines) {
                 if ((!currentPage.isEmpty() || openPara != null)
                         && currentY + line.height > contentHeight) {
@@ -617,6 +646,17 @@ public class DocumentView extends Pane {
         return pages;
     }
 
+    private static int findParagraphIndex(List<Paragraph> paragraphs, int position) {
+        int low = 0;
+        int high = paragraphs.size();
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (paragraphs.get(middle).getStart() <= position) low = middle + 1;
+            else high = middle;
+        }
+        return Math.max(0, low - 1);
+    }
+
     private void closeOpenFragment(List<PageFragment> page, Paragraph openPara, int openStart,
                                    int openEnd, double openY, double currentY) {
         if (openPara != null) {
@@ -630,7 +670,7 @@ public class DocumentView extends Pane {
      * offset range it covers and its height.
      */
     private List<Line> measureLines(Paragraph paragraph, double contentWidth, int dirtyStart,
-                                    boolean contentChanged) {
+                                    int dirtyEnd, boolean contentChanged) {
         if (paragraph == null || paragraph.getDecoration() == null) {
             return List.of();
         }
@@ -650,8 +690,7 @@ public class DocumentView extends Pane {
 
         List<MeasuredLine> unchangedPrefix = List.of();
         int measurementStart = paragraphStart;
-        boolean paragraphChanged = contentChanged
-                && dirtyStart >= paragraphStart && dirtyStart <= paragraphEnd;
+        boolean paragraphChanged = contentChanged && dirtyStart <= paragraphEnd && dirtyEnd >= paragraphStart;
         if (compatibleCache && sameParagraphLength && !paragraphChanged) {
             return toAbsoluteLines(cached.lines, paragraphStart);
         }
@@ -662,7 +701,7 @@ public class DocumentView extends Pane {
                     && cached.lines.get(prefixEnd).endOffset < dirtyParagraphOffset) {
                 prefixEnd++;
             }
-            if (prefixEnd > 0) {
+            if (prefixEnd > 0 && prefixEnd < cached.lines.size()) {
                 unchangedPrefix = cached.lines.subList(0, prefixEnd);
                 measurementStart = paragraphStart + cached.lines.get(prefixEnd).startOffset;
             }
@@ -716,53 +755,64 @@ public class DocumentView extends Pane {
             textFlow.getChildren().add(zero);
         }
 
-        textFlow.setMinWidth(contentWidth);
-        textFlow.setMaxWidth(contentWidth);
-        textFlow.resize(contentWidth, Math.max(1, textFlow.prefHeight(contentWidth)));
-        textFlow.applyCss();
-        textFlow.layout();
-
-        List<Integer> documentOffsets = new ArrayList<>();
-        for (FragmentInfo info : infos) {
-            if (info.end <= info.start) {
-                continue;
-            }
-            if (info.node instanceof Text) {
-                String text = ((Text) info.node).getText();
-                for (int i = 0; i < text.length(); i++) {
-                    documentOffsets.add(Math.min(info.start + i, Math.max(info.start, info.end - 1)));
-                }
-            } else {
-                documentOffsets.add(info.start);
-            }
-        }
-
-        if (documentOffsets.isEmpty()) {
-            lines.add(new Line(measurementStart, paragraph.getEnd(), Math.max(1, textFlow.getHeight())));
+        double height = Math.max(1, textFlow.prefHeight(contentWidth));
+        if (infos.size() == 1 && infos.getFirst().node instanceof Text text
+                && text.getText().indexOf('\r') < 0 && text.getText().indexOf('\n') < 0
+                && textFlow.prefWidth(-1) <= contentWidth) {
+            lines.add(new Line(measurementStart, paragraph.getEnd(), height));
             return lines;
         }
 
-        double[] caretTops = new double[documentOffsets.size()];
-        for (int i = 0; i < documentOffsets.size(); i++) {
-            caretTops[i] = caretBounds(textFlow, i).getMinY();
+        textFlow.setMinWidth(contentWidth);
+        textFlow.setMaxWidth(contentWidth);
+        textFlow.resize(contentWidth, height);
+        textFlow.applyCss();
+        textFlow.layout();
+
+        int offsetCount = 0;
+        for (FragmentInfo info : infos) {
+            if (info.end > info.start) offsetCount += info.node instanceof Text text ? text.getText().length() : 1;
+        }
+        if (offsetCount == 0) {
+            lines.add(new Line(measurementStart, paragraph.getEnd(), Math.max(1, textFlow.getHeight())));
+            return lines;
+        }
+        int[] documentOffsets = new int[offsetCount];
+        int offsetIndex = 0;
+        for (FragmentInfo info : infos) {
+            if (info.end <= info.start) continue;
+            if (info.node instanceof Text text) {
+                for (int i = 0; i < text.getText().length(); i++) {
+                    documentOffsets[offsetIndex++] = Math.min(info.start + i, info.end - 1);
+                }
+            } else {
+                documentOffsets[offsetIndex++] = info.start;
+            }
+        }
+
+        double[] caretTops = new double[offsetCount];
+        javafx.scene.shape.Path caret = new javafx.scene.shape.Path();
+        for (int i = 0; i < offsetCount; i++) {
+            caret.getElements().setAll(textFlow.getCaretShape(i, true));
+            caretTops[i] = caret.getLayoutBounds().getMinY();
         }
 
         int lineStart = 0;
-        while (lineStart < documentOffsets.size()) {
+        while (lineStart < offsetCount) {
             double lineTop = caretTops[lineStart];
             int lineEnd = lineStart + 1;
-            while (lineEnd < documentOffsets.size() && caretTops[lineEnd] <= lineTop + 0.5) {
+            while (lineEnd < offsetCount && caretTops[lineEnd] <= lineTop + 0.5) {
                 lineEnd++;
             }
-            double nextTop = lineEnd < documentOffsets.size()
+            double nextTop = lineEnd < offsetCount
                     ? caretTops[lineEnd]
                     : textFlow.getHeight();
             double segmentStart = lineStart == 0 ? 0 : lineTop;
             double lineHeight = Math.max(1, nextTop - segmentStart);
-            int documentStart = documentOffsets.get(lineStart);
-            int documentEnd = lineEnd == documentOffsets.size()
+            int documentStart = documentOffsets[lineStart];
+            int documentEnd = lineEnd == offsetCount
                     ? paragraph.getEnd()
-                    : documentOffsets.get(lineEnd - 1) + 1;
+                    : documentOffsets[lineEnd - 1] + 1;
             lines.add(new Line(documentStart, documentEnd, lineHeight));
             lineStart = lineEnd;
         }
@@ -787,87 +837,44 @@ public class DocumentView extends Pane {
                 paragraph.getEnd() - paragraphStart, contentWidth, zoom, relativeLines));
     }
 
-    @SuppressWarnings("deprecation")
-    private Bounds caretBounds(TextFlow textFlow, int offset) {
-        return new javafx.scene.shape.Path(textFlow.caretShape(offset, true)).getLayoutBounds();
+    private PageView createPage(int index) {
+        PageView page = new PageView();
+        page.setManaged(false);
+        updatePage(page, index, true);
+        return page;
     }
 
-    /**
-     * Renders the computed pages into live {@link ParagraphTile}s bound to the shared
-     * view model.
-     */
-    private void renderPages(List<List<PageFragment>> pagesData, double contentWidth,
-                             double contentHeight, double zoom, int dirtyStart) {
-        // Make paragraph tiles wrap at the zoomed page content width with scaled fonts.
-        // The property is normally bound to the editor's content area width; we
-        // temporarily unbind it for the page layout and rebind afterwards.
-        DoubleProperty textFlowWidthProp = skin.textFlowPrefWidthProperty;
-        textFlowWidthProp.unbind();
-        textFlowWidthProp.set(contentWidth);
-        try {
-            int target = pagesData.size();
-            int existingPageCount = pages.size();
-            while (pages.size() > target) {
-                PageView removed = pages.remove(pages.size() - 1);
-                documentCanvas.getChildren().remove(removed);
-            }
-            while (pages.size() < target) {
-                PageView page = new PageView();
-                page.setPageFormat(getPageFormat());
-                page.setZoom(getZoom());
-                page.setPageNumber(pages.size() + 1);
-                page.setTotalPages(target);
-                page.renderHeadersFooters(getHeadersFooters(), getZoom());
-                pages.add(page);
-                documentCanvas.getChildren().add(page);
-            }
+    private void updatePage(PageView page, int index, boolean rebuildContent) {
+        page.setPageNumber(index + 1);
+        page.setTotalPages(pageLayout.size());
+        page.setPageFormat(getPageFormat());
+        page.setZoom(getZoom());
+        page.renderHeadersFooters(getHeadersFooters(), getZoom());
+        if (!rebuildContent) return;
 
-            for (int i = 0; i < pages.size(); i++) {
-                PageView page = pages.get(i);
-                page.setPageNumber(i + 1);
-                page.setTotalPages(target);
-                page.setPageFormat(getPageFormat());
-                page.setZoom(getZoom());
-                page.renderHeadersFooters(getHeadersFooters(), getZoom());
-
-                boolean pageIsUnchanged = dirtyStart > 0 && i < existingPageCount
-                        && pagesData.get(i).stream().allMatch(fragment -> fragment.end < dirtyStart);
-                if (pageIsUnchanged) {
-                    continue;
-                }
-
-                Pane contentArea = page.getContentArea();
-                contentArea.getChildren().clear();
-
-                for (PageFragment fragment : pagesData.get(i)) {
-                    List<Node> fragments = new ArrayList<>();
-                    List<Integer> positions = new ArrayList<>();
-                    collectFragments(fragment.paragraph, fragment.start, fragment.end,
-                            fragments, positions);
-                    ParagraphTile tile = new ParagraphTile(skin);
-                    tile.setParagraphFragment(fragment.paragraph, fragments, positions,
-                            new ArrayList<>(), fragment.start, fragment.end,
-                            fragment.start <= fragment.paragraph.getStart(),
-                            fragment.end >= fragment.paragraph.getEnd());
-                    tile.setLayoutX(0);
-                    tile.setLayoutY(fragment.y);
-                    tile.setPrefWidth(contentWidth);
-                    tile.setMinWidth(contentWidth);
-                    tile.setMaxWidth(contentWidth);
-                    tile.setPrefHeight(fragment.height);
-                    tile.setMinHeight(fragment.height);
-                    tile.setMaxHeight(fragment.height);
-                    // Wire the tile so clicks and drag selection resolve against the shared
-                    // view model (caret, selection, hit testing) even though the tiles are
-                    // not hosted in a RichListCell.
-                    tile.setOnMousePressed(ev -> tile.mousePressedListener(ev));
-                    tile.setOnMouseDragged(ev -> tile.mouseDraggedListener(ev));
-                    contentArea.getChildren().add(tile);
-                }
-            }
-        } finally {
-            skin.textFlowPrefWidthProperty.unbind();
-            skin.textFlowPrefWidthProperty.set(contentWidth);
+        double contentWidth = getPageFormat().getContentWidth() * getZoom();
+        Pane contentArea = page.getContentArea();
+        contentArea.getChildren().clear();
+        for (PageFragment fragment : pageLayout.get(index)) {
+            List<Node> fragments = new ArrayList<>();
+            List<Integer> positions = new ArrayList<>();
+            collectFragments(fragment.paragraph, fragment.start, fragment.end, fragments, positions);
+            ParagraphTile tile = new ParagraphTile(skin);
+            tile.observeModelWhileInScene();
+            tile.setParagraphFragment(fragment.paragraph, fragments, positions, List.of(),
+                    fragment.start, fragment.end, fragment.start <= fragment.paragraph.getStart(),
+                    fragment.end >= fragment.paragraph.getEnd());
+            tile.setLayoutX(0);
+            tile.setLayoutY(fragment.y);
+            tile.setPrefWidth(contentWidth);
+            tile.setMinWidth(contentWidth);
+            tile.setMaxWidth(contentWidth);
+            tile.setPrefHeight(fragment.height);
+            tile.setMinHeight(fragment.height);
+            tile.setMaxHeight(fragment.height);
+            tile.setOnMousePressed(tile::mousePressedListener);
+            tile.setOnMouseDragged(tile::mouseDraggedListener);
+            contentArea.getChildren().add(tile);
         }
     }
 
@@ -942,11 +949,7 @@ public class DocumentView extends Pane {
         }
         text.setStrikethrough(decoration.isStrikethrough());
         text.setUnderline(decoration.isUnderline());
-        int hash = Objects.hash(decoration.getFontFamily(), decoration.getFontWeight(),
-                decoration.getFontPosture(), decoration.getFontSize() * getZoom());
-        Font font = skin.getFontCache().computeIfAbsent(hash,
-                h -> Font.font(decoration.getFontFamily(), decoration.getFontWeight(),
-                        decoration.getFontPosture(), decoration.getFontSize() * getZoom()));
+        Font font = skin.fontFor(decoration);
         text.setFont(font);
         return text;
     }
@@ -967,89 +970,143 @@ public class DocumentView extends Pane {
     }
 
     private void clearPages() {
-        for (PageView page : pages) {
-            documentCanvas.getChildren().remove(page);
-        }
-        pages.clear();
+        documentCanvas.getChildren().clear();
+        renderedPages.clear();
+        pageLayout = List.of();
     }
 
     private void setTotalPages(int totalPages) {
         totalPagesProperty.set(totalPages);
     }
 
-    /**
-     * Positions the pages inside the document canvas: horizontally centered, stacked
-     * vertically with a gap, and sizes the canvas scroll area.
-     */
+    private double pageStride() {
+        return (getPageFormat().getHeight() + getPageGap()) * getZoom();
+    }
+
+    private double maxScroll() {
+        return Math.max(0, documentCanvas.getHeight() - scrollPane.getViewportBounds().getHeight());
+    }
+
+    private double scrollOffset() {
+        double range = scrollPane.getVmax() - scrollPane.getVmin();
+        return range <= 0 ? 0 : (scrollPane.getVvalue() - scrollPane.getVmin()) / range * maxScroll();
+    }
+
+    private void positionPage(PageView page, int index) {
+        double width = getPageFormat().getWidth() * getZoom();
+        double height = getPageFormat().getHeight() * getZoom();
+        page.resizeRelocate((documentCanvas.getWidth() - width) / 2, index * pageStride(), width, height);
+    }
+
     private void repositionPages() {
-        double viewportWidth = scrollPane.getViewportBounds().getWidth();
-        if (viewportWidth <= 0) {
-            return;
+        repositionPages(null);
+    }
+
+    /** Updates only the viewport and its overscan. The canvas retains the exact full height. */
+    private void repositionPages(List<List<PageFragment>> previousLayout) {
+        if (updatingViewport) return;
+        updatingViewport = true;
+        try {
+            Bounds viewport = scrollPane.getViewportBounds();
+            double width = viewport.getWidth();
+            double height = viewport.getHeight();
+            if (!pageLayout.isEmpty()) {
+                width = Math.max(width, getPageFormat().getWidth() * getZoom());
+                height = Math.max(height, pageLayout.size() * pageStride());
+            }
+            if (documentCanvas.getWidth() != width || documentCanvas.getHeight() != height) {
+                documentCanvas.setMinSize(width, height);
+                documentCanvas.setPrefSize(width, height);
+                documentCanvas.resize(width, height);
+                scrollPane.requestLayout();
+            }
+            if (pageLayout.isEmpty()) return;
+            double offset = scrollOffset();
+            double stride = pageStride();
+            int first = Math.max(0, (int) (offset / stride) - PAGE_OVERSCAN);
+            int last = Math.min(pageLayout.size() - 1,
+                    (int) ((offset + viewport.getHeight()) / stride) + PAGE_OVERSCAN);
+            var iterator = renderedPages.entrySet().iterator();
+            while (iterator.hasNext()) {
+                var entry = iterator.next();
+                if (entry.getKey() < first || entry.getKey() > last) {
+                    documentCanvas.getChildren().remove(entry.getValue());
+                    iterator.remove();
+                }
+            }
+            for (int index = first; index <= last; index++) {
+                PageView page = renderedPages.get(index);
+                if (page == null) {
+                    page = createPage(index);
+                    renderedPages.put(index, page);
+                    documentCanvas.getChildren().add(page);
+                } else if (previousLayout != null) {
+                    boolean changed = index >= previousLayout.size() || previousLayout.get(index) != pageLayout.get(index);
+                    updatePage(page, index, changed);
+                }
+                positionPage(page, index);
+            }
+        } finally {
+            updatingViewport = false;
         }
-        double zoom = getZoom();
-        double pageGap = getPageGap() * zoom;
-        double currentY = 0;
-        double canvasWidth = viewportWidth;
-        for (PageView page : pages) {
-            double pageWidth = page.getPageWidth() * zoom;
-            canvasWidth = Math.max(canvasWidth, pageWidth);
-            double layoutX = (canvasWidth - pageWidth) / 2.0;
-            page.setLayoutX(layoutX);
-            page.setLayoutY(currentY);
-            currentY += page.getPageHeight() * zoom + pageGap;
+    }
+
+    private void scheduleCaretScroll() {
+        if (caretScrollPending) return;
+        caretScrollPending = true;
+        Platform.runLater(() -> {
+            caretScrollPending = false;
+            scrollCaretIntoView();
+        });
+    }
+
+    private int pageIndexAtCaret(int position) {
+        int low = 0;
+        int high = pageLayout.size() - 1;
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            List<PageFragment> fragments = pageLayout.get(middle);
+            if (!fragments.isEmpty() && fragments.getLast().end <= position) low = middle + 1;
+            else high = middle;
         }
-        double canvasHeight = Math.max(currentY, scrollPane.getViewportBounds().getHeight());
-        documentCanvas.setMinSize(canvasWidth, canvasHeight);
-        documentCanvas.setPrefSize(canvasWidth, canvasHeight);
-        documentCanvas.resize(canvasWidth, canvasHeight);
-        documentCanvas.requestLayout();
-        scrollPane.requestLayout();
+        return low;
     }
 
     private void scrollCaretIntoView() {
-        if (viewModel == null || pages.isEmpty() || getScene() == null) {
-            return;
-        }
-        int caretPosition = viewModel.getCaretPosition();
-        Bounds caretBounds = null;
-        for (PageView page : pages) {
-            for (Node node : page.getContentArea().getChildren()) {
-                if (node instanceof ParagraphTile) {
-                    caretBounds = ((ParagraphTile) node).getCaretBounds(documentCanvas, caretPosition);
-                    if (caretBounds != null) {
-                        break;
-                    }
-                }
-            }
-            if (caretBounds != null) {
-                break;
-            }
-        }
-        if (caretBounds == null) {
-            return;
-        }
-
+        if (viewModel == null || pageLayout.isEmpty() || getScene() == null) return;
+        int caret = viewModel.getCaretPosition();
         double viewportHeight = scrollPane.getViewportBounds().getHeight();
-        double contentHeight = documentCanvas.getBoundsInLocal().getHeight();
-        double maxScroll = contentHeight - viewportHeight;
-        if (viewportHeight <= 0 || maxScroll <= 0) {
+        if (caret < 0 || viewportHeight <= 0 || maxScroll() <= 0) return;
+
+        int index = pageIndexAtCaret(caret);
+        PageView page = renderedPages.get(index);
+        if (page == null) {
+            scrollTo(index * pageStride());
+            page = renderedPages.get(index);
+            if (page == null) return;
+            page.applyCss();
+            page.layout();
+        }
+        for (Node node : page.getContentArea().getChildren()) {
+            if (!(node instanceof ParagraphTile tile)) continue;
+            Bounds bounds = tile.getCaretBounds(documentCanvas, caret);
+            if (bounds == null) continue;
+            double margin = 24 * getZoom();
+            double offset = scrollOffset();
+            if (bounds.getMinY() < offset + margin) scrollTo(bounds.getMinY() - margin);
+            else if (bounds.getMaxY() > offset + viewportHeight - margin) {
+                scrollTo(bounds.getMaxY() - viewportHeight + margin);
+            }
             return;
         }
+    }
 
-        double currentScroll = (scrollPane.getVvalue() - scrollPane.getVmin())
-                / (scrollPane.getVmax() - scrollPane.getVmin()) * maxScroll;
-        double margin = 24 * getZoom();
-        double targetScroll = currentScroll;
-        if (caretBounds.getMinY() < currentScroll + margin) {
-            targetScroll = caretBounds.getMinY() - margin;
-        } else if (caretBounds.getMaxY() > currentScroll + viewportHeight - margin) {
-            targetScroll = caretBounds.getMaxY() - viewportHeight + margin;
-        }
-        if (targetScroll != currentScroll) {
-            double normalized = Math.max(0, Math.min(1, targetScroll / maxScroll));
-            scrollPane.setVvalue(scrollPane.getVmin()
-                    + normalized * (scrollPane.getVmax() - scrollPane.getVmin()));
-        }
+    private void scrollTo(double offset) {
+        double max = maxScroll();
+        if (max <= 0) return;
+        double normalized = Math.max(0, Math.min(1, offset / max));
+        scrollPane.setVvalue(scrollPane.getVmin()
+                + normalized * (scrollPane.getVmax() - scrollPane.getVmin()));
     }
 
     @Override
@@ -1072,33 +1129,58 @@ public class DocumentView extends Pane {
      * or {@code null} if the point falls in a gap or outside all pages.
      */
     public PageView getPageAtPoint(Point2D point) {
-        for (PageView page : pages) {
-            if (page.getBoundsInParent().contains(point)) {
-                return page;
-            }
-        }
-        return null;
+        int index = pageIndexAtPoint(point);
+        if (index < 0) return null;
+        PageView page = renderedPages.get(index);
+        if (page != null) return page;
+        page = createPage(index);
+        positionPage(page, index);
+        page.applyCss();
+        page.layout();
+        return page;
+    }
+
+    private int pageIndexAtPoint(Point2D point) {
+        if (pageLayout.isEmpty() || point.getY() < 0) return -1;
+        double stride = pageStride();
+        int index = (int) (point.getY() / stride);
+        double width = getPageFormat().getWidth() * getZoom();
+        double left = (documentCanvas.getWidth() - width) / 2;
+        return index < pageLayout.size() && point.getX() >= left && point.getX() <= left + width
+                && point.getY() - stride * index <= getPageFormat().getHeight() * getZoom() ? index : -1;
     }
 
     /**
      * Converts a point in document canvas coordinates to the document position (caret
-     * index) at that location, by hit testing the live paragraph tiles.
+     * index) at that location, by hit testing the corresponding paragraph tile.
      *
      * @return the document position, or -1 if the point is not over any text
      */
     public int hitTest(Point2D point) {
-        Point2D screenPt = documentCanvas.localToScreen(point);
-        for (PageView page : pages) {
+        if (getScene() == null) return -1;
+        PageView page = getPageAtPoint(point);
+        if (page == null) return -1;
+        boolean temporary = page.getParent() == null;
+        if (temporary) documentCanvas.getChildren().add(page);
+        try {
+            if (temporary) {
+                page.applyCss();
+                page.layout();
+            }
+            Point2D screenPt = documentCanvas.localToScreen(point);
+            if (screenPt == null) return -1;
             Pane contentArea = page.getContentArea();
             Point2D contentLocal = contentArea.screenToLocal(screenPt);
+            if (contentLocal == null) return -1;
             for (Node child : contentArea.getChildren()) {
-                if (child instanceof ParagraphTile && child.getBoundsInParent().contains(contentLocal)) {
-                    // Let the tile resolve the exact caret position from the click.
-                    return hitTestTile((ParagraphTile) child, point);
+                if (child instanceof ParagraphTile tile && child.getBoundsInParent().contains(contentLocal)) {
+                    return hitTestTile(tile, point);
                 }
             }
+            return -1;
+        } finally {
+            if (temporary) documentCanvas.getChildren().remove(page);
         }
-        return -1;
     }
 
     private int hitTestTile(ParagraphTile tile, Point2D canvasPoint) {

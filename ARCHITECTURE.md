@@ -2,6 +2,8 @@
 
 This document provides an overview of the architecture of the **RichTextArea** component.
 
+The [future architecture](FUTURE_ARCHITECTURE.md) covers large documents and the planned word-processing capabilities.
+
 ---
 
 ## Architecture Layers
@@ -35,7 +37,7 @@ The **Action Layer** provides **abstraction and extensibility** — developers c
 - **Integration with CmdManager** → Each executed action is wrapped as a `Command` to support undo/redo
 
 ### 5. Utilities
-- **SmartTimer**: Scheduled UI and background tasks
+- The skin maintains size-limited font and image caches.
 - **Tools**: Helper utilities for formatting, validation, etc.
 - **Extensibility Hooks**: Factories & utilities for customization
 

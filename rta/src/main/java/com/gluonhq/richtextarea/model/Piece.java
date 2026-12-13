@@ -74,14 +74,24 @@ public final class Piece {
         }
     }
 
+    private UnitBuffer buffer() {
+        return bufferType == BufferType.ORIGINAL ? source.originalText : source.additionBuffer;
+    }
+
     public String getInternalText() {
-        UnitBuffer buffer = BufferType.ORIGINAL == bufferType ? source.originalText : source.additionBuffer;
-        return length == 0 ? "" : buffer.getInternalText().substring(start, start + length);
+        return internalSlice(0, length);
+    }
+
+    String internalSlice(int from, int to) {
+        return from == to ? "" : buffer().internalSlice(start + from, start + to);
+    }
+
+    char internalCharAt(int offset) {
+        return buffer().internalCharAt(start + offset);
     }
 
     public Unit getUnit() {
-        UnitBuffer buffer = BufferType.ORIGINAL == bufferType ? source.originalText : source.additionBuffer;
-        return length == 0 ? new TextUnit("") : buffer.getUnitWithRange(start, start + length);
+        return length == 0 ? new TextUnit("") : buffer().getUnitWithRange(start, start + length);
     }
 
     public Decoration getDecoration() {

@@ -44,8 +44,6 @@ import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.image.Image;
-import javafx.scene.image.ImageView;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseDragEvent;
 import javafx.scene.input.MouseEvent;
@@ -73,7 +71,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -202,6 +199,24 @@ class ParagraphTile extends HBox {
         if (plain) reusableDecoration = decoration;
     }
 
+    private boolean observeOnlyInScene;
+
+    void observeModelWhileInScene() {
+        observeOnlyInScene = true;
+        sceneProperty().addListener((observable, oldScene, newScene) -> {
+            if (paragraph == null) return;
+            if (newScene == null) {
+                viewModel.caretPositionProperty().removeListener(caretPositionListener);
+                viewModel.selectionProperty().removeListener(selectionListener);
+            } else if (oldScene == null) {
+                viewModel.caretPositionProperty().addListener(caretPositionListener);
+                viewModel.selectionProperty().addListener(selectionListener);
+                requestCaretUpdate();
+                requestSelectionUpdate(viewModel.getSelection());
+            }
+        });
+    }
+
     /**
      * Renders a fragment of the given paragraph covering the document range
      * {@code [startOffset, endOffset]}. This allows a single paragraph to be split
@@ -237,8 +252,10 @@ class ParagraphTile extends HBox {
             return;
         }
         ParagraphDecoration decoration = paragraph.getDecoration();
-        viewModel.caretPositionProperty().addListener(caretPositionListener);
-        viewModel.selectionProperty().addListener(selectionListener);
+        if (!observeOnlyInScene || getScene() != null) {
+            viewModel.caretPositionProperty().addListener(caretPositionListener);
+            viewModel.selectionProperty().addListener(selectionListener);
+        }
         if (decoration.hasTableDecoration()) {
             if (!fragments.isEmpty()) {
                 HBox gridBox = createGridBox(fragments, positions, background, decoration);
@@ -475,8 +492,12 @@ class ParagraphTile extends HBox {
         });
     }
 
-    void evictUnusedObjects(Set<Font> usedFonts, Set<Image> usedImages) {
-        layers.forEach(layer -> layer.evictUnusedObjects(usedFonts, usedImages));
+    boolean shiftPlainRange(Paragraph item) {
+        if (reusableDecoration == null || paragraph != item) return false;
+        Layer layer = layers.getFirst();
+        layer.start = rangeStart = item.getStart();
+        layer.end = rangeEnd = item.getEnd();
+        return true;
     }
 
     void updateLayout() {
@@ -783,21 +804,7 @@ class ParagraphTile extends HBox {
             e.consume();
         }
 
-        void evictUnusedObjects(Set<Font> usedFonts, Set<Image> usedImages) {
-            usedFonts.addAll(textFlow.getChildren()
-                    .stream()
-                    .filter(Text.class::isInstance)
-                    .map(t -> ((Text) t).getFont())
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet()));
 
-            usedImages.addAll(textFlow.getChildren()
-                    .stream()
-                    .filter(ImageView.class::isInstance)
-                    .map(t -> ((ImageView) t).getImage())
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet()));
-        }
 
         double getCaretY() {
             var pathElements = textFlow.getCaretShape(0, false);

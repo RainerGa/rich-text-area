@@ -52,6 +52,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.ModifiableObservableListBase;
+import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
 import javafx.scene.image.Image;
 import javafx.scene.input.Clipboard;
@@ -91,7 +92,27 @@ public class RichTextAreaViewModel {
         @Override protected Paragraph doSet(int index, Paragraph paragraph) { return values.set(index, paragraph); }
         @Override protected Paragraph doRemove(int index) { return values.remove(index); }
         private void beginUpdate() { beginChange(); }
+        private void updated(int index) { nextUpdate(index); }
         private void endUpdate() { endChange(); }
+
+        private void updatedRange(int from, int to) {
+            fireChange(new ListChangeListener.Change<>(this) {
+                private boolean read;
+                @Override public boolean next() {
+                    if (read) return false;
+                    read = true;
+                    return true;
+                }
+                @Override public void reset() { read = false; }
+                @Override public int getFrom() { return from; }
+                @Override public int getTo() { return to; }
+                @Override public boolean wasUpdated() { return true; }
+                @Override public List<Paragraph> getRemoved() { return List.of(); }
+                @Override protected int[] getPermutation() { return EMPTY_PERMUTATION; }
+            });
+        }
+
+        private static final int[] EMPTY_PERMUTATION = new int[0];
     }
     private final ParagraphList paragraphList = new ParagraphList();
     Paragraph lastParagraph;
@@ -632,49 +653,84 @@ public class RichTextAreaViewModel {
     }
 
     void updateParagraphList() {
+        updateParagraphList(0, Integer.MAX_VALUE);
+    }
+
+    /** Updates paragraph coordinates from the first range the buffer event can affect. */
+    public void updateParagraphs(TextBuffer.Event event) {
+        getTextBuffer().resetCharacterIterator();
+        if (event instanceof TextBuffer.InsertEvent insert) {
+            if (updateSingleParagraph(insert.getPosition(), insert.getText().length())) return;
+            updateParagraphList(insert.getPosition(), Integer.MAX_VALUE);
+        } else if (event instanceof TextBuffer.DeleteEvent delete) {
+            if (updateSingleParagraph(delete.getPosition(), -delete.getLength())) return;
+            updateParagraphList(delete.getPosition(), Integer.MAX_VALUE);
+        } else if (event instanceof TextBuffer.DecorateEvent decorate) {
+            updateParagraphList(decorate.getStart(), decorate.getEnd());
+        } else {
+            updateParagraphList();
+        }
+    }
+
+    private boolean updateSingleParagraph(int position, int shift) {
+        TextBuffer buffer = getTextBuffer();
+        int count = paragraphList.size();
+        if (count != buffer.getLineFeeds().size() + 1) return false;
+
+        int changed = getParagraphIndexAt(position);
+        if (changed < 0) return false;
+        Paragraph paragraph = paragraphList.get(changed);
+        updateParagraph(paragraph, paragraph.getStart(), paragraph.getEnd() + shift,
+                buffer.getParagraphDecorationAtCaret(paragraph.getStart()));
+        for (int index = changed + 1; index < count; index++) {
+            Paragraph shifted = paragraphList.get(index);
+            shifted.setStart(shifted.getStart() + shift);
+            shifted.setEnd(shifted.getEnd() + shift);
+        }
+        if (lastParagraph != paragraph) {
+            lastParagraph.setDecoration(buffer.getParagraphDecorationAtCaret(lastParagraph.getStart()));
+        }
+        paragraphList.updatedRange(changed, shift == 0 ? changed + 1 : count);
+        return true;
+    }
+
+    private void updateParagraphList(int dirtyStart, int dirtyEnd) {
+        List<Integer> lineFeeds = getTextBuffer().getLineFeeds();
+        int total = lineFeeds.size() + 1;
+        // The preceding paragraph can change at an insertion/deletion boundary.
+        int first = Math.max(0, getParagraphIndexAt(Math.max(0, dirtyStart - 1)));
+        int start = first == 0 ? 0 : lineFeeds.get(first - 1) + 1;
         paragraphList.beginUpdate();
         try {
-            long s0 = System.nanoTime();
-            List<Integer> lineFeeds = getTextBuffer().getLineFeeds();
-            int start = 0;
-            int counter = 0;
-            int oldSize = paragraphList.size();
-            for (int lfPos : lineFeeds) {
-                int end = lfPos+1;
-                if (counter < oldSize) {
-                    Paragraph pg = paragraphList.get(counter);
-                    if (updateParagraph(pg, start, end, getTextBuffer().getParagraphDecorationAtCaret(start))) {
-                        paragraphList.set(counter, pg);
+            for (int index = first; index < total && start <= dirtyEnd; index++) {
+                int end = index < lineFeeds.size() ? lineFeeds.get(index) + 1 : getTextLength();
+                if (index < paragraphList.size()) {
+                    Paragraph paragraph = paragraphList.get(index);
+                    if (updateParagraph(paragraph, start, end, getTextBuffer().getParagraphDecorationAtCaret(start))) {
+                        paragraphList.updated(index);
                     }
                 } else {
-                    Paragraph pg = getParagraphAt(start, end);
-                    paragraphList.add(pg);
+                    paragraphList.add(getParagraphAt(start, end));
                 }
-                start = lfPos + 1;
-                counter++;
+                start = end;
             }
-            int tl = getTextLength();
-            if (start <= tl) {
-                if (counter < oldSize) {
-                    lastParagraph = paragraphList.get(counter);
-                    if (updateParagraph(lastParagraph, start, tl, getTextBuffer().getParagraphDecorationAtCaret(start))) {
-                        paragraphList.set(counter, lastParagraph);
-                    }
-                } else {
-                    lastParagraph = getParagraphAt(start, tl);
-                    paragraphList.add(lastParagraph);
-                }
-            }
-            while (paragraphList.size() > (1+lineFeeds.size())) {
-                paragraphList.remove(paragraphList.size()-1);
-            }
-            if (LOGGER.isLoggable(Level.FINEST)) {
-                long s1 = System.nanoTime();
-                LOGGER.finest("UpdateParagraphList took "+ (s1 - s0) + "ns");
-            }
+            if (paragraphList.size() > total) paragraphList.remove(total, paragraphList.size());
+            lastParagraph = paragraphList.getLast();
         } finally {
             paragraphList.endUpdate();
         }
+    }
+
+    /** Returns the index of the last paragraph starting at or before the internal position. */
+    public int getParagraphIndexAt(int position) {
+        int low = 0;
+        int high = paragraphList.size();
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (paragraphList.get(middle).getStart() <= position) low = middle + 1;
+            else high = middle;
+        }
+        return low - 1;
     }
 
     private boolean updateParagraph(Paragraph paragraph, int start, int end, ParagraphDecoration pd) {
@@ -699,12 +755,15 @@ public class RichTextAreaViewModel {
         return new Paragraph(start, end, pd != null ? pd : ParagraphDecoration.builder().presets().build());
     }
 
-    public Optional<Paragraph> getParagraphWithCaret() {
+    public int getCaretParagraphIndex() {
         int position = getCaretPosition();
-        return paragraphList.stream()
-                .filter(p -> p.getStart() <= position &&
-                        position < (p.equals(lastParagraph) ? p.getEnd() + 1 : p.getEnd()))
-                .findFirst();
+        int index = getParagraphIndexAt(position);
+        return index < 0 || position > lastParagraph.getEnd() ? -1 : index;
+    }
+
+    public Optional<Paragraph> getParagraphWithCaret() {
+        int index = getCaretParagraphIndex();
+        return index < 0 ? Optional.empty() : Optional.of(paragraphList.get(index));
     }
 
     private List<Paragraph> getParagraphsWithSelection() {
@@ -859,7 +918,7 @@ public class RichTextAreaViewModel {
     private Document getCurrentDocument(Selection selection) {
         // text and indices should be based on the exportable text
         int caretPosition = getCaretPosition() < 0 ? getTextLength() : getCaretPosition();
-        int caret = getTextBuffer().getText(0, caretPosition).length();
+        int caret = getTextBuffer().getExportedPosition(caretPosition);
         int start = selection.isDefined() ? selection.getStart() : 0;
         int end = selection.isDefined() ? selection.getEnd() : getTextLength();
         return new Document(getTextBuffer().getText(start, end), getTextBuffer().getDecorationModelList(start, end), caret, pageFormat.get(), headersFooters.get(), documentAttributes.get());
@@ -902,7 +961,7 @@ public class RichTextAreaViewModel {
     public void replaceRange(int start, int end, Document replacement, Selection selection) {
         Objects.requireNonNull(replacement);
         Objects.requireNonNull(selection);
-        int length = getTextBuffer().getText().length();
+        int length = getTextBuffer().getExportedPosition(getTextLength());
         if (start < 0 || end < start || end > length) throw new IllegalArgumentException("Invalid replacement range");
         int resultLength = length - (end - start) + replacement.getText().length();
         if (replacement.getCaretPosition() < 0 || replacement.getCaretPosition() > resultLength

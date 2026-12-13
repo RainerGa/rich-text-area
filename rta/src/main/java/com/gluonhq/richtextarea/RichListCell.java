@@ -56,11 +56,10 @@ import javafx.scene.text.Font;
 import javafx.scene.text.Text;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -73,7 +72,11 @@ class RichListCell extends ListCell<Paragraph> {
 
     private static final Font MIN_LF_FONT = Font.font(DEFAULT_FONT_SIZE);
 
-    private final static Map<String, Color> COLOR_MAP = new HashMap<>();
+    private static final Map<String, Color> COLOR_MAP = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Color> eldest) {
+            return size() > 512;
+        }
+    };
 
     private final RichTextAreaSkin richTextAreaSkin;
     private final ParagraphTile paragraphTile;
@@ -165,6 +168,48 @@ class RichListCell extends ListCell<Paragraph> {
                 });
             }
         });
+    }
+
+    void refreshAfterEdit(TextBuffer.Event event) {
+        Paragraph item = getItem();
+        if (item == null || isEmpty()) return;
+        var buffer = richTextAreaSkin.getViewModel().getTextBuffer();
+        int start;
+        int end;
+        int shift = 0;
+        if (event instanceof TextBuffer.InsertEvent insert) {
+            start = end = insert.getPosition();
+            shift = insert.getText().length();
+        } else if (event instanceof TextBuffer.DeleteEvent delete) {
+            start = delete.getPosition();
+            end = start + delete.getLength();
+            shift = -delete.getLength();
+        } else if (event instanceof TextBuffer.DecorateEvent decorate) {
+            start = decorate.getStart();
+            end = decorate.getEnd();
+        } else {
+            updateItem(item, false);
+            return;
+        }
+        if (renderedBuffer == buffer && buffer.getRevision() > 0 && renderedRevision == buffer.getRevision() - 1
+                && renderedParagraph == item && renderedOverlayRevision == richTextAreaSkin.getSkinnable().getPresentation().getRevision()
+                && Objects.equals(renderedSkinTone, richTextAreaSkin.getSkinnable().getSkinTone())
+                && renderedImageRevision == richTextAreaSkin.getImageRevision()
+                && Objects.equals(renderedDecoration, item.getDecoration())) {
+            if ((renderedEnd < start || renderedStart > end && shift == 0)
+                    && renderedStart == item.getStart() && renderedEnd == item.getEnd()) {
+                renderedRevision = buffer.getRevision();
+                return;
+            }
+            if (renderedStart > end && renderedStart + shift == item.getStart()
+                    && renderedEnd + shift == item.getEnd() && paragraphTile.shiftPlainRange(item)) {
+                renderedStart = item.getStart();
+                renderedEnd = item.getEnd();
+                renderedRevision = buffer.getRevision();
+                return;
+            }
+        }
+        updateItem(item, false);
     }
 
     @Override
@@ -344,21 +389,7 @@ class RichListCell extends ListCell<Paragraph> {
         text.setStrikethrough(decoration.isStrikethrough());
         text.setUnderline(decoration.isUnderline());
 
-        // Caching fonts, assuming their reuse, especially for default one
-        int hash = Objects.hash(
-                decoration.getFontFamily(),
-                decoration.getFontWeight(),
-                decoration.getFontPosture(),
-                decoration.getFontSize());
-
-        Font font = richTextAreaSkin.getFontCache().computeIfAbsent(hash,
-                h -> Font.font(
-                        decoration.getFontFamily(),
-                        decoration.getFontWeight(),
-                        decoration.getFontPosture(),
-                        decoration.getFontSize()));
-
-        text.setFont(font);
+        text.setFont(richTextAreaSkin.fontFor(decoration));
         String url = decoration.getURL();
         if (url != null) {
             text.getProperties().put("rta.link", url);
@@ -411,9 +442,7 @@ class RichListCell extends ListCell<Paragraph> {
         return imageView;
     }
 
-    void evictUnusedObjects(Set<Font> usedFonts, Set<Image> usedImages) {
-        getParagraphTile().ifPresent(tile -> tile.evictUnusedObjects(usedFonts, usedImages));
-    }
+
 
     public void forwardDragEvent(MouseEvent e) {
         getParagraphTile().ifPresent(tile -> tile.mouseDraggedListener(e));

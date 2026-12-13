@@ -90,7 +90,7 @@ final class ReplaceDocumentCmd extends AbstractEditCmd {
                 model.pageFormatProperty().set(document.getPageFormat()); model.headersFootersProperty().set(java.util.List.copyOf(document.getHeadersFooters()));
                 model.documentAttributesProperty().set(document.getAttributes());
             }
-            int caret = Math.max(0, Math.min(document.getCaretPosition(), buffer.getText().length()));
+            int caret = Math.max(0, Math.min(document.getCaretPosition(), buffer.getExportedPosition(buffer.getTextLength())));
             model.setCaretPosition(buffer.getInternalPosition(caret));
             model.setSelection(resultSelection.isDefined()
                     ? buffer.getInternalSelection(resultSelection) : Selection.UNDEFINED);

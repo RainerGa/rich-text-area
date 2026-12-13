@@ -25,7 +25,7 @@ import java.util.List;
  */
 public class AppendOnlyUnitBuffer extends UnitBuffer {
 
-    int[] unitLengths = new int[4096];
+    int[] unitLengths = new int[16];
 
     @Override
     public void append(List<Unit> units) {
@@ -62,13 +62,44 @@ public class AppendOnlyUnitBuffer extends UnitBuffer {
     @Override
     public Unit getUnitWithRange(int start, int end) {
         if (start < 0 || unitList.isEmpty()) return new TextUnit("");
-        int index = Arrays.binarySearch(unitLengths, 0, unitList.size(), start);
-        if (index >=0) { // exact start at index
-            index = index+1;
-        } else { // no exact item found
-            index = -(index) -1;
+        return unitList.get(unitIndex(start));
+    }
+
+    private int unitIndex(int offset) {
+        int low = 0, high = unitList.size();
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (unitLengths[middle] <= offset) low = middle + 1;
+            else high = middle;
         }
-        return unitList.get(index); 
+        return low;
+    }
+
+    private int startOf(int index) {
+        return index == 0 ? 0 : unitLengths[index - 1];
+    }
+
+    @Override
+    String internalSlice(int from, int to) {
+        int index = unitIndex(from);
+        int start = startOf(index);
+        if (to <= unitLengths[index]) {
+            return unitList.get(index).getInternalText().substring(from - start, to - start);
+        }
+        StringBuilder text = new StringBuilder(to - from);
+        while (from < to) {
+            int end = Math.min(to, unitLengths[index]);
+            text.append(unitList.get(index).getInternalText(), from - start, end - start);
+            start = unitLengths[index++];
+            from = end;
+        }
+        return text.toString();
+    }
+
+    @Override
+    char internalCharAt(int offset) {
+        int index = unitIndex(offset);
+        return unitList.get(index).getInternalText().charAt(offset - startOf(index));
     }
 
     @Override

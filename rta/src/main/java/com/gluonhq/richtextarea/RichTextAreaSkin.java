@@ -63,7 +63,6 @@ import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ChangeListener;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
-import javafx.collections.transformation.SortedList;
 import javafx.css.CssMetaData;
 import javafx.css.Styleable;
 import javafx.css.StyleableProperty;
@@ -111,15 +110,12 @@ import javafx.scene.text.TextAlignment;
 import javafx.scene.text.TextFlow;
 
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -342,9 +338,8 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     private static final Point2D DEFAULT_POINT_2D = new Point2D(-1, -1);
 
     private final ParagraphListView paragraphListView;
-    private final SortedList<Paragraph> paragraphSortedList = new SortedList<>(viewModel.getParagraphList(), Comparator.comparing(Paragraph::getStart));
-    private final javafx.collections.transformation.FilteredList<Paragraph> visibleParagraphs =
-            new javafx.collections.transformation.FilteredList<>(paragraphSortedList);
+    private final ObservableList<Paragraph> paragraphs = viewModel.getParagraphList();
+    private javafx.collections.transformation.FilteredList<Paragraph> visibleParagraphs;
 
     final ContextMenu contextMenu = new ContextMenu();
     private ObservableList<MenuItem> tableCellContextMenuItems;
@@ -356,50 +351,94 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         e.consume();
     };
 
-    private final Map<Integer, Font> fontCache = new ConcurrentHashMap<>();
-    private final Map<Image, Runnable> pendingImages = new java.util.IdentityHashMap<>();
-    private final Map<String, Image> imageCache = new java.util.LinkedHashMap<>(32, 0.75f, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<String, Image> eldest) {
-            if (size() <= 256) return false;
-            Runnable detach = pendingImages.remove(eldest.getValue());
-            if (detach != null) { detach.run(); eldest.getValue().cancel(); }
-            return true;
+    private record FontKey(String family, javafx.scene.text.FontWeight weight,
+                           javafx.scene.text.FontPosture posture, double size) { }
+
+    private final Map<FontKey, Font> fontCache = new java.util.LinkedHashMap<>(32, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<FontKey, Font> eldest) {
+            return size() > 256;
         }
     };
+    private static final long IMAGE_CACHE_BYTES = 64L * 1024 * 1024;
+    private static final int MAX_CACHED_IMAGES = 256;
+    private final Map<Image, Runnable> pendingImages = new java.util.IdentityHashMap<>();
+    private final Map<String, Image> imageCache = new java.util.LinkedHashMap<>(32, 0.75f, true);
+    private final Map<String, java.lang.ref.WeakReference<Image>> oversizedImages =
+            new java.util.LinkedHashMap<>(8, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, java.lang.ref.WeakReference<Image>> eldest) {
+                    return size() > MAX_CACHED_IMAGES;
+                }
+            };
+
+    private void trimImageCache() {
+        long decodedBytes = 0;
+        for (Image image : imageCache.values()) decodedBytes += decodedBytes(image);
+        var iterator = imageCache.entrySet().iterator();
+        while (iterator.hasNext() && (imageCache.size() > MAX_CACHED_IMAGES || decodedBytes > IMAGE_CACHE_BYTES)) {
+            var entry = iterator.next();
+            Image image = entry.getValue();
+            Runnable detach = pendingImages.remove(image);
+            if (detach != null) {
+                detach.run();
+                image.cancel();
+            }
+            long bytes = decodedBytes(image);
+            if (bytes > IMAGE_CACHE_BYTES) {
+                oversizedImages.put(entry.getKey(), new java.lang.ref.WeakReference<>(image));
+            }
+            decodedBytes -= bytes;
+            iterator.remove();
+        }
+    }
+
+    private static long decodedBytes(Image image) {
+        return 4L * (long) image.getWidth() * (long) image.getHeight();
+    }
+
     private long imageRevision;
     long getImageRevision() { return imageRevision; }
 
     Image loadImage(String url) {
-        return imageCache.computeIfAbsent(url, source -> {
-            Image image = new Image(source, true);
-            if (image.getProgress() < 1 && !image.isError()) {
-                javafx.beans.InvalidationListener loaded = observable -> {
-                    if (image.getProgress() < 1 && !image.isError()) return;
-                    Runnable detach = pendingImages.remove(image);
-                    if (detach != null) detach.run();
-                    imageRevision++;
-                    paragraphHeights.clear();
-                    if (attachedProperty.get()) refreshTextFlow();
-                };
-                pendingImages.put(image, () -> {
-                    image.progressProperty().removeListener(loaded);
-                    image.errorProperty().removeListener(loaded);
-                });
-                image.progressProperty().addListener(loaded);
-                image.errorProperty().addListener(loaded);
-            }
-            return image;
-        });
+        Image cached = imageCache.get(url);
+        if (cached != null) return cached;
+        var oversized = oversizedImages.get(url);
+        if (oversized != null && (cached = oversized.get()) != null) return cached;
+        Image image = new Image(url, true);
+        if (image.getProgress() < 1 && !image.isError()) {
+            javafx.beans.InvalidationListener loaded = observable -> {
+                if (image.getProgress() < 1 && !image.isError()) return;
+                Runnable detach = pendingImages.remove(image);
+                if (detach != null) detach.run();
+                trimImageCache();
+                imageRevision++;
+                clearParagraphHeights();
+                if (attachedProperty.get()) refreshTextFlow();
+            };
+            pendingImages.put(image, () -> {
+                image.progressProperty().removeListener(loaded);
+                image.errorProperty().removeListener(loaded);
+            });
+            image.progressProperty().addListener(loaded);
+            image.errorProperty().addListener(loaded);
+        }
+        imageCache.put(url, image);
+        trimImageCache();
+        return image;
     }
-    private final SmartTimer objectsCacheEvictionTimer;
     private boolean pageViewMode;
     private boolean typewriterMode;
     private boolean focusCurrentParagraph;
 
-    private record HeightEntry(double width, int start, int end, ParagraphDecoration decoration, double height) { }
-    private final java.util.Map<Paragraph, HeightEntry> paragraphHeights = new java.util.IdentityHashMap<>();
+    private record HeightEntry(int length, ParagraphDecoration decoration, double height) { }
+    private final Map<Paragraph, HeightEntry> paragraphHeights = new java.util.IdentityHashMap<>();
+    private final Set<Paragraph> pendingHeightMeasurements =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private TextBuffer heightBuffer;
+    private double heightWidth;
+    private double measuredHeight;
+    private boolean fullHeightMeasured;
     private TextBuffer pendingBuffer;
+    private TextBuffer.Event pendingViewportEdit;
     private long pendingRevision;
     private final Consumer<TextBuffer.Event> textChangeListener = event -> {
         var attributes = viewModel.documentAttributesProperty().get();
@@ -408,53 +447,71 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             else if (event instanceof TextBuffer.DeleteEvent delete) viewModel.documentAttributesProperty().set(attributes.edited(delete.getExportedPosition(), delete.getExportedLength(), 0));
         }
         getSkinnable().getPresentation().edited(event);
+        boolean localViewportEdit = getSkinnable().isViewportLayout() && !pageViewMode && this.visibilitySources.isEmpty()
+                && getSkinnable().getPresentation().isEmpty()
+                && paragraphs.size() == viewModel.getTextBuffer().getLineFeeds().size() + 1;
         invalidateParagraphHeights(event);
+        viewModel.updateParagraphs(event);
         if (this.attachedProperty.get()) {
-            refreshTextFlow();
+            if (localViewportEdit) {
+                refreshEditedViewport(event);
+            } else {
+                refreshTextFlow(false);
+            }
         } else {
             // Commands can emit several buffer events while detached. Keep their
             // paragraph coordinates current, but measure only the committed state.
-            viewModel.resetCharacterIterator();
+            pendingViewportEdit = pendingBuffer == null && localViewportEdit ? event : null;
             pendingBuffer = viewModel.getTextBuffer();
             pendingRevision = pendingBuffer.getRevision();
         }
     };
 
+    private void refreshEditedViewport(TextBuffer.Event event) {
+        paragraphListView.updateEditedCells(event);
+        computeFullHeight();
+        getSkinnable().requestFocus();
+    }
+
+    private void clearParagraphHeights() {
+        paragraphHeights.clear();
+        pendingHeightMeasurements.clear();
+        fullHeightMeasured = false;
+    }
+
     private void invalidateParagraphHeights(TextBuffer.Event event) {
+        if (paragraphHeights.isEmpty() && !fullHeightMeasured) return;
         int start;
         int end;
-        int shift = 0;
         if (event instanceof TextBuffer.DecorateEvent changed) {
-            start = changed.getStart(); end = changed.getEnd();
+            start = changed.getStart();
+            end = changed.getEnd();
         } else if (event instanceof TextBuffer.InsertEvent changed) {
-            start = changed.getPosition(); end = Integer.MAX_VALUE;
-            // The event contains internal units, so its length uses the same
-            // coordinates as Paragraph, including emoji and embedded objects.
-            if (changed.getText().indexOf('\n') < 0) shift = changed.getText().length();
+            start = end = changed.getPosition();
         } else if (event instanceof TextBuffer.DeleteEvent changed) {
-            start = changed.getPosition(); end = Integer.MAX_VALUE;
-            // Only reuse later paragraphs when the deletion cannot remove a
-            // paragraph boundary. Structural edits keep conservative invalidation.
-            for (HeightEntry cached : paragraphHeights.values()) {
-                if (cached.start() <= start && start + changed.getLength() < cached.end()) {
-                    shift = -changed.getLength(); break;
-                }
-            }
+            start = changed.getPosition();
+            end = start + changed.getLength();
         } else {
-            paragraphHeights.clear(); return;
+            clearParagraphHeights();
+            return;
         }
-        var iterator = paragraphHeights.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            HeightEntry cached = entry.getValue();
-            if (shift != 0 && cached.start() > start) {
-                entry.setValue(new HeightEntry(cached.width(), cached.start() + shift,
-                        cached.end() + shift, cached.decoration(), cached.height()));
-            } else if (cached.end() >= start && cached.start() <= end) {
-                iterator.remove();
+
+        int first = Math.max(0, viewModel.getParagraphIndexAt(Math.max(0, start - 1)));
+        boolean structural = paragraphs.size() != viewModel.getTextBuffer().getLineFeeds().size() + 1;
+        if (structural) {
+            fullHeightMeasured = false;
+            pendingHeightMeasurements.clear();
+        }
+        int limit = structural ? paragraphs.size() : Math.min(paragraphs.size(), viewModel.getParagraphIndexAt(end) + 2);
+        for (int index = first; index < limit; index++) {
+            Paragraph paragraph = paragraphs.get(index);
+            HeightEntry entry = paragraphHeights.remove(paragraph);
+            if (fullHeightMeasured && pendingHeightMeasurements.add(paragraph) && entry != null) {
+                measuredHeight -= entry.height();
             }
         }
     }
+
     int lastValidCaretPosition = -1;
     int mouseDragStart = -1;
     int dragAndDropStart = -1;
@@ -498,8 +555,14 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
                     // The last detached event already updated paragraph coordinates.
                     boolean current = getSkinnable().isViewportLayout() && pendingBuffer == viewModel.getTextBuffer()
                             && pendingRevision >= 0 && pendingBuffer.getRevision() == pendingRevision;
+                    var viewportEdit = pendingViewportEdit;
                     pendingBuffer = null;
-                    refreshTextFlow(!current);
+                    pendingViewportEdit = null;
+                    if (current && viewportEdit != null && !pageViewMode) {
+                        refreshEditedViewport(viewportEdit);
+                    } else {
+                        refreshTextFlow(!current);
+                    }
                 }
                 // bind control properties to viewModel properties, to forward the changes of the later
                 getSkinnable().textLengthProperty.bind(viewModel.textLengthProperty());
@@ -549,7 +612,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         @Override
         protected void invalidated() {
             viewModel.getParagraphWithCaret().ifPresentOrElse(p -> {
-                int row = viewModel.getParagraphList().indexOf(p);
+                int row = viewModel.getCaretParagraphIndex();
                 int col = caretPositionProperty.get() - p.getStart();
                 caretRowColumnProperty.set(new Point2D(col, row));
             }, () -> caretRowColumnProperty.set(DEFAULT_POINT_2D));
@@ -565,12 +628,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         @Override
         protected void invalidated() {
             int caret = get();
-            int externalCaret = caret;
-            if (caret > -1) {
-                String text = viewModel.getTextBuffer().getText(0, caret);
-                externalCaret = text.length();
-            }
-            getSkinnable().caretPosition.set(externalCaret);
+            getSkinnable().caretPosition.set(caret < 0 ? caret : viewModel.getTextBuffer().getExportedPosition(caret));
             updateParagraphFocus();
             if (caret >= 0) requestCaretVisibilityAfterLayout();
         }
@@ -720,24 +778,11 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             };
         }
 
-        void evictUnusedObjects() {
-            Set<Font> usedFonts = new HashSet<>();
-            Set<Image> usedImages = new HashSet<>();
-            getSheet().getChildren().stream()
-                    .filter(RichListCell.class::isInstance)
-                    .map(RichListCell.class::cast)
-                    .forEach(cell -> cell.evictUnusedObjects(usedFonts, usedImages));
-
-            List<Font> cachedFonts = new ArrayList<>(getFontCache().values());
-            cachedFonts.removeAll(usedFonts);
-            if (!cachedFonts.isEmpty()) {
-                getFontCache().values().removeAll(cachedFonts);
-            }
-
-            List<Image> cachedImages = new ArrayList<>(getImageCache().values());
-            cachedImages.removeAll(usedImages);
-            if (!cachedImages.isEmpty()) {
-                getImageCache().values().removeAll(cachedImages);
+        void updateEditedCells(TextBuffer.Event event) {
+            Group activeCells = getSheet();
+            if (activeCells == null) return;
+            for (Node node : activeCells.getChildren()) {
+                if (node instanceof RichListCell cell) cell.refreshAfterEdit(event);
             }
         }
 
@@ -866,7 +911,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         resources = ResourceBundle.getBundle("com.gluonhq.richtextarea.rich-text-area");
 
         paragraphListView = new ParagraphListView(control);
-        paragraphListView.setItems(visibleParagraphs);
+        paragraphListView.setItems(paragraphs);
         paragraphListView.setFocusTraversable(false);
         getChildren().add(paragraphListView);
         paragraphListView.setCellFactory(p -> {
@@ -874,11 +919,10 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             cell.itemProperty().addListener((obs, old, paragraph) -> applyParagraphFocus(cell));
             return cell;
         });
-        objectsCacheEvictionTimer = new SmartTimer(paragraphListView::evictUnusedObjects, 1000, 60000);
         controlPrefWidthListener = (obs, ov, nv) -> requestWidthLayout();
 
         tableAllowedListener = (obs, ov, nv) -> viewModel.setTableAllowed(nv);
-        skinToneChangeListener = (obs, ov, nv) -> { paragraphHeights.clear(); refreshTextFlow(); };
+        skinToneChangeListener = (obs, ov, nv) -> { clearParagraphHeights(); refreshTextFlow(); };
 
         focusListener = o -> {
             paragraphListView.updateLayout();
@@ -925,7 +969,8 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         pendingImages.keySet().forEach(Image::cancel);
         pendingImages.clear();
         imageCache.clear();
-        paragraphHeights.clear();
+        oversizedImages.clear();
+        clearParagraphHeights();
         heightBuffer = null;
         viewModel.clearSelection();
         viewModel.removeChangeListener(textChangeListener);
@@ -953,7 +998,6 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         editableContextMenuItems = null;
         nonEditableContextMenuItems = null;
         attachedProperty.set(false);
-        objectsCacheEvictionTimer.pause();
         LOG.fine("Disposed skin and paused timer");
     }
 
@@ -971,7 +1015,14 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     public void setParagraphVisibility(String source, java.util.function.IntPredicate predicate) {
         java.util.Objects.requireNonNull(source);
         if (predicate == null) visibilitySources.remove(source); else visibilitySources.put(source, predicate);
-        visibleParagraphs.setPredicate(paragraph -> visibilitySources.values().stream().allMatch(test -> test.test(paragraph.getStart())));
+        if (visibilitySources.isEmpty()) {
+            paragraphListView.setItems(paragraphs);
+            visibleParagraphs = null;
+        } else {
+            if (visibleParagraphs == null) visibleParagraphs = new javafx.collections.transformation.FilteredList<>(paragraphs);
+            visibleParagraphs.setPredicate(paragraph -> visibilitySources.values().stream().allMatch(test -> test.test(paragraph.getStart())));
+            paragraphListView.setItems(visibleParagraphs);
+        }
         paragraphListView.updateLayout();
     }
     /** Invalidates cell caches without changing document or caret state. */
@@ -979,17 +1030,17 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     /** Snapshot of currently rendered paragraph starts, in internal editor coordinates. */
     public java.util.List<Integer> getVisibleParagraphStarts() {
-        return visibleParagraphs.stream().map(Paragraph::getStart).toList();
+        return paragraphListView.getItems().stream().map(Paragraph::getStart).toList();
     }
 
     /** Reveals a search/navigation target without changing caret, selection, or document. */
     public void revealParagraph(int internalPosition) {
         Paragraph target = null;
-        for (Paragraph paragraph : paragraphSortedList) {
+        for (Paragraph paragraph : paragraphs) {
             if (paragraph.getStart() > internalPosition) break;
             target = paragraph;
         }
-        if (target != null && !visibleParagraphs.contains(target)) {
+        if (target != null && !paragraphListView.getItems().contains(target)) {
             int start = target.getStart();
             visibilitySources.values().removeIf(test -> !test.test(start));
             setParagraphVisibility("reveal", null);
@@ -1016,12 +1067,10 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
                 .map(RichListCell.class::cast).forEach(this::applyParagraphFocus);
     }
 
-    Map<Integer, Font> getFontCache() {
-        return fontCache;
-    }
-
-    Map<String, Image> getImageCache() {
-        return imageCache;
+    Font fontFor(TextDecoration decoration) {
+        FontKey key = new FontKey(decoration.getFontFamily(), decoration.getFontWeight(),
+                decoration.getFontPosture(), decoration.getFontSize());
+        return fontCache.computeIfAbsent(key, k -> Font.font(k.family(), k.weight(), k.posture(), k.size()));
     }
 
     /// PRIVATE METHODS /////////////////////////////////////////////////////////
@@ -1083,23 +1132,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     private Font getPromptNodeFont() {
         Decoration decorationAtCaret = viewModel.getDecorationAtCaret();
-        if (decorationAtCaret instanceof TextDecoration) {
-            TextDecoration textDecoration = (TextDecoration) decorationAtCaret;
-
-            int hash = Objects.hash(
-                    textDecoration.getFontFamily(),
-                    textDecoration.getFontWeight(),
-                    textDecoration.getFontPosture(),
-                    textDecoration.getFontSize());
-
-            return getFontCache().computeIfAbsent(hash,
-                    h -> Font.font(
-                    textDecoration.getFontFamily(),
-                    textDecoration.getFontWeight(),
-                    textDecoration.getFontPosture(),
-                    textDecoration.getFontSize()
-            ));
-        }
+        if (decorationAtCaret instanceof TextDecoration decoration) return fontFor(decoration);
         return Font.font(DEFAULT_FONT_SIZE);
     }
 
@@ -1134,31 +1167,21 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     }
 
     private void refreshTextFlow(boolean resetIterator) {
-        objectsCacheEvictionTimer.pause();
-        try {
-            nonTextNodes.set(0);
-            if (resetIterator) viewModel.resetCharacterIterator();
-            // this ensures changes in decoration are applied:
-            if (!pageViewMode) {
-                paragraphListView.updateLayout();
-            }
-            if (!pageViewMode) {
-                computeFullHeight();
-            }
-
-            if (nonTextNodesCount != nonTextNodes.get()) {
-                // when number of images changes, caret
-                requestLayout();
-                nonTextNodesCount = nonTextNodes.get();
-            }
-            getSkinnable().requestFocus();
-        } finally {
-            objectsCacheEvictionTimer.start();
+        nonTextNodes.set(0);
+        if (resetIterator) viewModel.resetCharacterIterator();
+        if (!pageViewMode) {
+            paragraphListView.updateLayout();
+            computeFullHeight();
         }
+        if (nonTextNodesCount != nonTextNodes.get()) {
+            nonTextNodesCount = nonTextNodes.get();
+            requestLayout();
+        }
+        getSkinnable().requestFocus();
     }
 
     Paragraph getLastParagraph() {
-        return paragraphSortedList.get(paragraphSortedList.size() - 1);
+        return paragraphs.get(paragraphs.size() - 1);
     }
 
     private void editableChangeListener(Observable o) {
@@ -1325,21 +1348,27 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     private void computeFullHeight() {
         if (!getSkinnable().needsFullHeight()) return;
-        if (heightBuffer != viewModel.getTextBuffer()) {
-            paragraphHeights.clear();
+        double width = defaultContentWidth();
+        prepareHeightCache(width);
+        if (!fullHeightMeasured) {
+            measuredHeight = 0;
+            for (Paragraph paragraph : paragraphs) measuredHeight += measureParagraphHeight(paragraph, width);
+            fullHeightMeasured = true;
+        } else {
+            for (Paragraph paragraph : pendingHeightMeasurements) {
+                measuredHeight += measureParagraphHeight(paragraph, width);
+            }
+        }
+        pendingHeightMeasurements.clear();
+        fullHeightProperty.set(measuredHeight);
+    }
+
+    private void prepareHeightCache(double width) {
+        if (heightBuffer != viewModel.getTextBuffer() || heightWidth != width) {
+            clearParagraphHeights();
             heightBuffer = viewModel.getTextBuffer();
+            heightWidth = width;
         }
-        var retained = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Paragraph, Boolean>());
-        retained.addAll(paragraphSortedList);
-        paragraphHeights.keySet().retainAll(retained);
-        double totalHeight = 0;
-        // Measure every paragraph directly instead of relying on visible VirtualFlow cells.
-        // The VirtualFlow only materializes cells for the visible viewport, so summing
-        // cell.getHeight() would under-report the true document height for multi-page content.
-        for (Paragraph paragraph : paragraphSortedList) {
-            totalHeight += measureParagraphHeight(paragraph);
-        }
-        fullHeightProperty.set(totalHeight);
     }
 
     /**
@@ -1355,14 +1384,18 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         if (paragraph == null) {
             return 0;
         }
-        if (heightBuffer != viewModel.getTextBuffer()) {
-            paragraphHeights.clear(); heightBuffer = viewModel.getTextBuffer();
-        }
+        double defaultWidth = defaultContentWidth();
+        double width = contentWidth > 0 ? contentWidth : defaultWidth;
+        boolean useCache = width == defaultWidth;
         ParagraphDecoration decoration = paragraph.getDecoration();
-        double width = contentWidth > 0 ? contentWidth : defaultContentWidth();
-        HeightEntry cached = paragraphHeights.get(paragraph);
-        if (cached != null && cached.width() == width && cached.start() == paragraph.getStart()
-                && cached.end() == paragraph.getEnd() && Objects.equals(cached.decoration(), decoration)) return cached.height();
+        int length = paragraph.getEnd() - paragraph.getStart();
+        if (useCache) {
+            prepareHeightCache(width);
+            HeightEntry cached = paragraphHeights.get(paragraph);
+            if (cached != null && cached.length() == length && Objects.equals(cached.decoration(), decoration)) {
+                return cached.height();
+            }
+        }
 
         TextFlow textFlow = new TextFlow();
         textFlow.setPrefWidth(width);
@@ -1393,7 +1426,9 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         }, paragraph.getStart(), paragraph.getEnd());
 
         double height = textFlow.prefHeight(textFlow.getPrefWidth()) + 1;
-        paragraphHeights.put(paragraph, new HeightEntry(width, paragraph.getStart(), paragraph.getEnd(), decoration, height));
+        if (useCache && isCurrentParagraph(paragraph)) {
+            paragraphHeights.put(paragraph, new HeightEntry(length, decoration, height));
+        }
         return height;
     }
 
@@ -1408,12 +1443,9 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         return width;
     }
 
-    /**
-     * Measures the rendered height of a single paragraph at the current content width,
-     * without depending on a VirtualFlow cell being materialized for it.
-     */
-    private double measureParagraphHeight(Paragraph paragraph) {
-        return measureParagraphHeight(paragraph, defaultContentWidth());
+    private boolean isCurrentParagraph(Paragraph paragraph) {
+        int index = viewModel.getParagraphIndexAt(paragraph.getStart());
+        return index >= 0 && paragraphs.get(index) == paragraph;
     }
 
     private Text createTextNode(String content, TextDecoration decoration) {
@@ -1427,17 +1459,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         text.setFill(textColor);
         text.setStrikethrough(decoration.isStrikethrough());
         text.setUnderline(decoration.isUnderline());
-        int hash = Objects.hash(
-                decoration.getFontFamily(),
-                decoration.getFontWeight(),
-                decoration.getFontPosture(),
-                decoration.getFontSize());
-        Font font = fontCache.computeIfAbsent(hash,
-                h -> Font.font(
-                        decoration.getFontFamily(),
-                        decoration.getFontWeight(),
-                        decoration.getFontPosture(),
-                        decoration.getFontSize()));
+        Font font = fontFor(decoration);
         text.setFont(font);
         return text;
     }
@@ -1470,7 +1492,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
      * @return list of paragraphs sorted by start position
      */
     public List<Paragraph> getParagraphs() {
-        return new ArrayList<>(paragraphSortedList);
+        return new ArrayList<>(paragraphs);
     }
 
     /**
@@ -1481,9 +1503,10 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
      * @return list of paragraph heights
      */
     public List<Double> getParagraphHeights() {
-        List<Double> heights = new ArrayList<>(paragraphSortedList.size());
-        for (Paragraph paragraph : paragraphSortedList) {
-            heights.add(measureParagraphHeight(paragraph));
+        List<Double> heights = new ArrayList<>(paragraphs.size());
+        double width = defaultContentWidth();
+        for (Paragraph paragraph : paragraphs) {
+            heights.add(measureParagraphHeight(paragraph, width));
         }
         return heights;
     }
@@ -1601,6 +1624,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
                         String url = urls.get(i); Image image = images.get(i);
                         if (image != null && !image.isError()) {
                             imageCache.put(url, image);
+                            trimImageCache();
                             ACTION_CMD_FACTORY.decorate(new ImageDecoration(url)).apply(viewModel);
                         } else if (hyperlinkFallback) {
                             int start = viewModel.getCaretPosition();
