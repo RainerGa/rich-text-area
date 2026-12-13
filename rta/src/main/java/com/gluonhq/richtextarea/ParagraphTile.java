@@ -112,12 +112,34 @@ class ParagraphTile extends HBox {
     private final RichTextArea control;
     private final RichTextAreaSkin richTextAreaSkin;
     private final RichTextAreaViewModel viewModel;
-    private final ChangeListener<Number> caretPositionListener = (o, ocp, p) ->
-        Platform.runLater(this::updateCurrentCaretPosition);
-    private final ChangeListener<Selection> selectionListener = (o, os, selection) -> updateSelection(selection);
+    private boolean caretPending;
+    private boolean selectionPending;
+    private final ChangeListener<Number> caretPositionListener = (o, old, position) -> requestCaretUpdate();
+    private final ChangeListener<Selection> selectionListener = (o, old, selection) -> requestSelectionUpdate(selection);
 
-    private void updateCurrentCaretPosition() {
-        updateCaretPosition(viewModel.getCaretPosition());
+    private void requestCaretUpdate() {
+        if (caretPending) return;
+        caretPending = true;
+        Platform.runLater(() -> {
+            caretPending = false;
+            if (paragraph != null) updateCaretPosition(viewModel.getCaretPosition());
+        });
+    }
+
+    private void requestSelectionUpdate(Selection selection) {
+        if (!control.isViewportLayout()) {
+            updateSelection(selection);
+            return;
+        }
+        // A formatting transaction can clear and restore the same selection.
+        // Paint its final state once, unless the cell layout has already done so.
+        if (selectionPending) return;
+        selectionPending = true;
+        Platform.runLater(() -> {
+            if (!selectionPending) return;
+            selectionPending = false;
+            if (paragraph != null) updateSelection(viewModel.getSelection());
+        });
     }
 
     public ParagraphTile(RichTextAreaSkin richTextAreaSkin) {
@@ -461,6 +483,7 @@ class ParagraphTile extends HBox {
         if (control == null || viewModel == null) {
             return;
         }
+        selectionPending = false;
         layers.forEach(l -> {
             l.updateSelection(viewModel.getSelection());
             l.updateCaretPosition(viewModel.getCaretPosition());
@@ -935,14 +958,13 @@ class ParagraphTile extends HBox {
 
         @SuppressWarnings("deprecation")
         private void updateSelection(Selection selection) {
-            selectionShape.getElements().clear();
             if (selection != null && selection.isDefined() && !(start > selection.getEnd() || end <= selection.getStart())) {
                 PathElement[] pathElements = textFlow.rangeShape(
                         Math.max(start, selection.getStart()) - start,
                         Math.min(end, selection.getEnd()) - start);
-                if (pathElements.length > 0) {
-                    selectionShape.getElements().setAll(pathElements);
-                }
+                selectionShape.getElements().setAll(pathElements);
+            } else if (!selectionShape.getElements().isEmpty()) {
+                selectionShape.getElements().clear();
             }
             selectionShape.setLayoutX(textFlowLayoutX);
             selectionShape.setLayoutY(textFlowLayoutY);

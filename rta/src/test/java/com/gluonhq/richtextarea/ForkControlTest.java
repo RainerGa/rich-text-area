@@ -64,6 +64,28 @@ class ForkControlTest {
         });
     }
 
+    @Test void viewportPaintsTheFinalSelectionAfterFormattingAndClearing() throws Exception {
+        fx(() -> {
+            control.enableViewportLayout();
+            var model = skin().getViewModel();
+            model.setSelection(new Selection(0, 5));
+            model.getTextBuffer().decorate(0, 5, TextDecoration.builder().presets().fontSize(25).build());
+            model.setSelection(Selection.UNDEFINED);
+            model.setSelection(new Selection(0, 3));
+            control.applyCss(); control.layout();
+        });
+        fx(() -> {
+            assertTrue(hasSelectionShape());
+            skin().getViewModel().setSelection(Selection.UNDEFINED);
+        });
+        fx(() -> assertFalse(hasSelectionShape()));
+    }
+
+    private boolean hasSelectionShape() {
+        return control.lookupAll(".selection").stream().anyMatch(node ->
+                node instanceof javafx.scene.shape.Path path && !path.getElements().isEmpty());
+    }
+
     @Test void viewportRecyclesPlainTextButRebuildsInteractiveFragments() throws Exception {
         fx(() -> {
             control.enableViewportLayout();
