@@ -49,6 +49,38 @@ public class AppendOnlyUnitBuffer extends UnitBuffer {
         dirty = true;
     }
 
+    // Piece positions are offsets, so packing runs leaves all history coordinates valid.
+    // Keep the public append API's one-entry-per-unit behavior for other callers.
+    void appendEdit(Unit unit) {
+        append(unit);
+        int size = unitList.size();
+        int first = size - 64;
+        if (first < 0 || length() - startOf(first) != 64) return;
+        StringBuilder text = new StringBuilder(64);
+        for (int i = first; i < size; i++) {
+            Unit part = unitList.get(i);
+            if (!(part instanceof TextUnit) || part.length() != 1) return;
+            text.append(part.getText());
+        }
+        unitList.subList(first, size).clear();
+        append(new TextUnit(text.toString()));
+    }
+
+    // Undo runs in reverse insertion order. Redo owns the original units,
+    // so the addition buffer can release the tail immediately.
+    void rewind(int removedLength) {
+        if (removedLength == 0) return;
+        int limit = length() - removedLength;
+        int index = unitIndex(limit);
+        int keep = limit - startOf(index);
+        String prefix = keep == 0 ? null : unitList.get(index).getInternalText().substring(0, keep);
+        unitList.subList(index, unitList.size()).clear();
+        if (prefix != null) append(new TextUnit(prefix));
+        if (unitLengths.length > 64 && unitList.size() < unitLengths.length / 4) {
+            unitLengths = Arrays.copyOf(unitLengths, Math.max(16, 2 * unitList.size()));
+        }
+    }
+
     @Override
     public void insert(Unit unit, int position) {
         throw new UnsupportedOperationException("Do not insert in an append-only buffer");

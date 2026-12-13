@@ -619,7 +619,8 @@ class ParagraphTile extends HBox {
             getChildren().addAll(textBackgroundColorPaths);
             overlayBackground.setManaged(false); overlayBackground.setMouseTransparent(true);
             overlayLines.setManaged(false); overlayLines.setMouseTransparent(true);
-            getChildren().addAll(overlayBackground, selectionShape, caretShape, textFlow, overlayLines);
+            if (!control.isViewportLayout() || isTableCell) getChildren().addAll(selectionShape, caretShape);
+            getChildren().add(textFlow);
             getStyleClass().add("layer");
             sceneProperty().addListener((obs, oldScene, newScene) -> {
                 if (newScene == null) {
@@ -670,6 +671,7 @@ class ParagraphTile extends HBox {
                     Path background = new Path(textFlow.rangeShape(from, to));
                     background.setFill(range.background()); background.setStroke(null); background.setOpacity(range.opacity());
                     background.setLayoutX(textFlowLayoutX); background.setLayoutY(textFlowLayoutY);
+                    if (overlayBackground.getParent() == null) getChildren().add(textBackgroundColorPaths.size(), overlayBackground);
                     overlayBackground.getChildren().add(background);
                 }
                 if (range.underlineStyle() != EditorPresentation.UnderlineStyle.NONE) {
@@ -693,6 +695,7 @@ class ParagraphTile extends HBox {
                     } else if (range.underlineStyle() == EditorPresentation.UnderlineStyle.DASHED) line.getStrokeDashArray().setAll(3d, 2d);
                     line.setFill(null); line.setStroke(range.foreground() == null ? javafx.scene.paint.Color.BLACK : range.foreground());
                     line.setOpacity(range.opacity()); line.setLayoutX(textFlowLayoutX); line.setLayoutY(textFlowLayoutY);
+                    if (overlayLines.getParent() == null) getChildren().add(overlayLines);
                     overlayLines.getChildren().add(line);
                 }
             }
@@ -878,6 +881,7 @@ class ParagraphTile extends HBox {
             if (caretPosition < 0 || !control.isEditable()) {
                 caretTimeline.stop();
             } else {
+                if (caretShape.getParent() == null) getChildren().add(getChildren().indexOf(textFlow), caretShape);
                 // Force full layout (CSS + layout) before querying caret shape to ensure
                 // textFlow.getCaretShape() calculates positions based on current text content
                 textFlow.applyCss();
@@ -966,6 +970,10 @@ class ParagraphTile extends HBox {
         @SuppressWarnings("deprecation")
         private void updateSelection(Selection selection) {
             if (selection != null && selection.isDefined() && !(start > selection.getEnd() || end <= selection.getStart())) {
+                if (selectionShape.getParent() == null) {
+                    Node above = caretShape.getParent() == null ? textFlow : caretShape;
+                    getChildren().add(getChildren().indexOf(above), selectionShape);
+                }
                 PathElement[] pathElements = textFlow.rangeShape(
                         Math.max(start, selection.getStart()) - start,
                         Math.min(end, selection.getEnd()) - start);

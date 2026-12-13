@@ -357,7 +357,7 @@ public final class PieceTable extends AbstractTextBuffer {
         List<Unit> units = unitBuffer.getUnitList();
         List<Piece> appended = new ArrayList<>(units.size());
         for (Unit unit : units) {
-            additionBuffer.append(unit);
+            additionBuffer.appendEdit(unit);
             appended.add(new Piece(this, Piece.BufferType.ADDITION, position, unit.length(), decoration, paragraphDecoration));
             position += unit.length();
         }
@@ -739,6 +739,7 @@ class AppendCmd extends AbstractPTCmd {
         if (execSuccess) {
             pt.pieces.subList(pt.pieces.size() - newPieces.size(), pt.pieces.size()).clear();
             int start = pt.getTextLength() - unitBuffer.length();
+            pt.additionBuffer.rewind(unitBuffer.length());
             pt.invalidatePieceIndex();
             pt.textLengthProperty.set(start);
             pt.fire(new TextBuffer.DeleteEvent(start, unitBuffer.length(), unitBuffer.getText().length()));
@@ -749,7 +750,9 @@ class AppendCmd extends AbstractPTCmd {
     protected void doRedo(PieceTable pt) {
         if (!unitBuffer.isEmpty()) {
             int pos = pt.getTextLength();
-            if (newPieces == null) {
+            if (newPieces != null) {
+                unitBuffer.getUnitList().forEach(pt.additionBuffer::appendEdit);
+            } else {
                 ParagraphDecoration paragraph = pt.getParagraphDecorationAtCaret(pos);
                 newPieces = pt.appendInternal(unitBuffer,
                         pt.decorationAtCaret != null ? pt.decorationAtCaret : pt.previousPieceDecoration(pt.pieces.size()),
@@ -789,6 +792,7 @@ class InsertCmd extends AbstractCommand<PieceTable> {
         if (execSuccess) {
             pt.pieces.subList(opPieceIndex, opPieceIndex + newPieces.size()).clear();
             pt.pieces.add(opPieceIndex, oldPiece);
+            pt.additionBuffer.rewind(unitBuffer.length());
             pt.invalidatePieceIndex();
             pt.textLengthProperty.set(pt.getTextLength() - unitBuffer.length());
             pt.fire(new TextBuffer.DeleteEvent(insertPosition, unitBuffer.length(), unitBuffer.getText().length()));
@@ -805,7 +809,9 @@ class InsertCmd extends AbstractCommand<PieceTable> {
             throw new IllegalArgumentException("Position is outside text bounds");
         }
 
-        if (newPieces == null) {
+        if (newPieces != null) {
+            unitBuffer.getUnitList().forEach(pt.additionBuffer::appendEdit);
+        } else {
             opPieceIndex = pt.firstPieceEndingAfter(insertPosition);
             oldPiece = pt.pieces.get(opPieceIndex);
             int pieceOffset = insertPosition - pt.pieceStart(opPieceIndex);
@@ -951,6 +957,7 @@ class ImageDecorateCmd extends AbstractCommand<PieceTable> {
     protected void doUndo(PieceTable pt) {
         pt.pieces.subList(pieceIndex, pieceIndex + newPieces.size()).clear();
         if (oldPiece != null) pt.pieces.add(pieceIndex, oldPiece);
+        pt.additionBuffer.rewind(unitBuffer.length());
         pt.invalidatePieceIndex();
         pt.textLengthProperty.set(pt.getTextLength() - 1);
         pt.fire(new TextBuffer.DeleteEvent(insertPosition, unitBuffer.length(), unitBuffer.getText().length()));
@@ -961,7 +968,9 @@ class ImageDecorateCmd extends AbstractCommand<PieceTable> {
         if (insertPosition < 0 || insertPosition > pt.getTextLength()) {
             throw new IllegalArgumentException("Position " + insertPosition + " is outside text bounds");
         }
-        if (newPieces == null) {
+        if (newPieces != null) {
+            unitBuffer.getUnitList().forEach(pt.additionBuffer::appendEdit);
+        } else {
             pieceIndex = insertPosition == pt.getTextLength() ? pt.pieces.size() : pt.firstPieceEndingAfter(insertPosition);
             ParagraphDecoration paragraph = pt.getParagraphDecorationAtCaret(insertPosition);
             if (paragraph == null) paragraph = pt.previousPieceParagraphDecoration(pieceIndex);

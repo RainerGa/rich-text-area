@@ -33,6 +33,7 @@ import com.gluonhq.emoji.EmojiSkinTone;
 import com.gluonhq.emoji.util.TextUtils;
 import com.gluonhq.richtextarea.model.Block;
 import com.gluonhq.richtextarea.model.BlockUnit;
+import com.gluonhq.richtextarea.model.Decoration;
 import com.gluonhq.richtextarea.model.EmojiUnit;
 import com.gluonhq.richtextarea.model.ImageDecoration;
 import com.gluonhq.richtextarea.model.Paragraph;
@@ -97,6 +98,10 @@ class RichListCell extends ListCell<Paragraph> {
 
         paragraphTile = new ParagraphTile(richTextAreaSkin);
         setText(null);
+        // VirtualFlow sizes these graphic-only cells to their preferred height.
+        // Measuring an additional empty label for the minimum repeats text layout.
+        setContentDisplay(javafx.scene.control.ContentDisplay.GRAPHIC_ONLY);
+        setMinHeight(0);
 
         addEventHandler(MouseEvent.DRAG_DETECTED, event -> {
             event.consume();
@@ -170,6 +175,13 @@ class RichListCell extends ListCell<Paragraph> {
         });
     }
 
+    @Override
+    protected double computePrefHeight(double width) {
+        if (getGraphic() != paragraphTile || paragraphTile == null) return super.computePrefHeight(width);
+        double available = width < 0 ? -1 : Math.max(0, width - snappedLeftInset() - snappedRightInset());
+        return snappedTopInset() + snapSizeY(paragraphTile.prefHeight(available)) + snappedBottomInset();
+    }
+
     void refreshAfterEdit(TextBuffer.Event event) {
         Paragraph item = getItem();
         if (item == null || isEmpty()) return;
@@ -237,7 +249,7 @@ class RichListCell extends ListCell<Paragraph> {
             var positions = new ArrayList<Integer>();
             positions.add(item.getStart());
             AtomicInteger tp = new AtomicInteger(item.getStart());
-            richTextAreaSkin.getViewModel().walkFragments((unit, decoration) -> {
+            walkCellFragments(item, (unit, decoration) -> {
                 if (decoration instanceof TextDecoration && !unit.isEmpty()) {
                     if (item.getDecoration().hasTableDecoration()) {
                         if (unit instanceof TextUnit) {
@@ -291,7 +303,7 @@ class RichListCell extends ListCell<Paragraph> {
                     length.incrementAndGet();
                     richTextAreaSkin.nonTextNodes.incrementAndGet();
                 }
-            }, item.getStart(), item.getEnd());
+            });
             // A final empty paragraph has no model fragment (not even a linefeed).
             // Give it the same view-only glyph as other empty lines so its flow
             // has a line height and a clickable area. Never insert it in the buffer.
@@ -310,6 +322,40 @@ class RichListCell extends ListCell<Paragraph> {
             paragraphTile.setParagraph(null, null, null, null);
             setGraphic(null);
         }
+    }
+
+    private void walkCellFragments(Paragraph item, java.util.function.BiConsumer<Unit, Decoration> consumer) {
+        var model = richTextAreaSkin.getViewModel();
+        if (item.getDecoration().hasTableDecoration()) {
+            model.walkFragments(consumer, item.getStart(), item.getEnd());
+            return;
+        }
+        // Piece boundaries are editing history. Adjacent runs of identical
+        // text style only need one JavaFX Text node.
+        class TextRun {
+            final StringBuilder content = new StringBuilder();
+            Decoration style;
+
+            void flush() {
+                if (content.isEmpty()) return;
+                consumer.accept(new TextUnit(content.toString()), style);
+                content.setLength(0);
+            }
+
+            void accept(Unit unit, Decoration decoration) {
+                if (unit instanceof TextUnit && decoration instanceof TextDecoration) {
+                    if (!decoration.equals(style)) flush();
+                    style = decoration;
+                    content.append(unit.getText());
+                } else {
+                    flush();
+                    consumer.accept(unit, decoration);
+                }
+            }
+        }
+        var run = new TextRun();
+        model.walkFragments(run::accept, item.getStart(), item.getEnd());
+        run.flush();
     }
 
     private ArrayList<Node> overlayFragments(java.util.List<Node> source, int start) {

@@ -188,6 +188,7 @@ public class DocumentView extends Pane {
     private static final int PAGE_OVERSCAN = 2;
     private List<List<PageFragment>> pageLayout = List.of();
     private final NavigableMap<Integer, PageView> renderedPages = new TreeMap<>();
+    private Pagination pagination;
     private boolean updatingViewport;
     private boolean caretScrollPending;
     private final AtomicBoolean layoutInProgress = new AtomicBoolean(false);
@@ -246,7 +247,7 @@ public class DocumentView extends Pane {
             // RichTextArea editing logic. The visible caret is rendered by the tiles.
             editor.requestFocus();
         }
-        relayout();
+        relayoutFrom(0, -1, false, true);
     }
 
     public RichTextArea getEditor() {
@@ -260,7 +261,7 @@ public class DocumentView extends Pane {
             open.execute(new ActionEvent());
             // open() applies the document asynchronously on the FX thread. Layout once it has
             // been applied so the skin and paragraph list are already populated.
-            Platform.runLater(this::relayout);
+            Platform.runLater(this::scheduleRelayout);
         }
     }
 
@@ -323,8 +324,14 @@ public class DocumentView extends Pane {
         return pageGapProperty;
     }
 
+    /** Number of laid out pages. During automatic pagination this grows as pages become available. */
     public int getPageCount() {
         return totalPagesProperty.get();
+    }
+
+    /** True while an automatic layout is queued or still computing the page count. */
+    public boolean isPaginating() {
+        return relayoutScheduled.get() || pagination != null;
     }
 
     public IntegerProperty totalPagesProperty() {
@@ -351,16 +358,24 @@ public class DocumentView extends Pane {
      * Forces a full re-layout of the pages from the current document state.
      */
     public void relayout() {
-        relayoutFrom(0, -1, false);
+        if (relayoutContentChanged.get() || pagination != null && pagination.contentChanged) {
+            paragraphLayoutCache.clear();
+        }
+        relayoutScheduled.set(false);
+        relayoutDirtyStart.set(Integer.MAX_VALUE);
+        relayoutDirtyEnd.set(-1);
+        relayoutContentChanged.set(false);
+        relayoutFrom(0, -1, false, false);
     }
 
-    private void relayoutFrom(int dirtyStart, int dirtyEnd, boolean contentChanged) {
+    private void relayoutFrom(int dirtyStart, int dirtyEnd, boolean contentChanged, boolean incremental) {
         if (layoutInProgress.getAndSet(true)) {
             return;
         }
         try {
             ensureEditor();
-            doRelayout(dirtyStart, dirtyEnd, contentChanged);
+            pagination = null;
+            doRelayout(dirtyStart, dirtyEnd, contentChanged, incremental);
         } finally {
             layoutInProgress.set(false);
         }
@@ -425,17 +440,24 @@ public class DocumentView extends Pane {
     }
 
     private void scheduleRelayout(int dirtyStart, int dirtyEnd, boolean contentChanged) {
+        if (pagination != null) {
+            // An unfinished pass can still have invalid measurements in its remaining suffix.
+            dirtyStart = Math.min(dirtyStart, pagination.dirtyStart);
+            dirtyEnd = Math.max(dirtyEnd, pagination.dirtyEnd);
+            contentChanged |= pagination.contentChanged;
+            pagination = null;
+        }
         relayoutDirtyStart.accumulateAndGet(Math.max(0, dirtyStart), Math::min);
         relayoutDirtyEnd.accumulateAndGet(dirtyEnd, Math::max);
         if (contentChanged) relayoutContentChanged.set(true);
         if (relayoutScheduled.compareAndSet(false, true)) {
             Platform.runLater(() -> {
+                if (!relayoutScheduled.getAndSet(false)) return;
                 int earliestDirtyStart = relayoutDirtyStart.getAndSet(Integer.MAX_VALUE);
                 int latestDirtyEnd = relayoutDirtyEnd.getAndSet(-1);
                 boolean layoutContentChanged = relayoutContentChanged.getAndSet(false);
-                relayoutScheduled.set(false);
                 relayoutFrom(earliestDirtyStart == Integer.MAX_VALUE ? 0 : earliestDirtyStart,
-                        latestDirtyEnd, layoutContentChanged);
+                        latestDirtyEnd, layoutContentChanged, true);
             });
         }
     }
@@ -533,7 +555,7 @@ public class DocumentView extends Pane {
 
     // ---------------------------------------------------------------- layout
 
-    private void doRelayout(int dirtyStart, int dirtyEnd, boolean contentChanged) {
+    private void doRelayout(int dirtyStart, int dirtyEnd, boolean contentChanged, boolean incremental) {
         PageFormat format = getPageFormat();
         if (format == null || viewModel == null || skin == null) {
             clearPages();
@@ -548,29 +570,9 @@ public class DocumentView extends Pane {
 
         // Paragraphs sorted by document position (real measurement, no estimates)
         List<Paragraph> paragraphs = skin.getParagraphs();
-        List<List<PageFragment>> pagesData = computePages(paragraphs, contentWidth, contentHeight,
-                dirtyStart, dirtyEnd, contentChanged);
-
         skin.textFlowPrefWidthProperty.unbind();
         skin.textFlowPrefWidthProperty.set(contentWidth);
-        List<List<PageFragment>> previousLayout = pageLayout;
-        pageLayout = pagesData;
-        setTotalPages(pagesData.size());
-        repositionPages(previousLayout);
-        scheduleCaretScroll();
-    }
 
-    /**
-     * Computes how the paragraphs are distributed across pages.
-     * <p>
-     * Each paragraph is measured line by line with the real TextFlow engine. Lines are
-     * packed into pages; when a line no longer fits, a new page is started. This lets a
-     * single paragraph flow across page boundaries at line granularity instead of moving
-     * the whole paragraph to the next page.
-     */
-    private List<List<PageFragment>> computePages(List<Paragraph> paragraphs,
-                                                  double contentWidth, double contentHeight,
-                                                  int dirtyStart, int dirtyEnd, boolean contentChanged) {
         int firstPage = 0;
         int firstParagraph = 0;
         if (contentChanged && dirtyStart > 0 && !pageLayout.isEmpty() && !paragraphs.isEmpty()) {
@@ -588,62 +590,91 @@ public class DocumentView extends Pane {
                 firstParagraph = 0;
             }
         }
-        List<List<PageFragment>> pages = new ArrayList<>(pageLayout.subList(0, firstPage));
-        List<PageFragment> currentPage = new ArrayList<>();
-        double currentY = 0;
+        pagination = new Pagination(paragraphs, firstParagraph, firstPage, contentWidth, contentHeight,
+                dirtyStart, dirtyEnd, contentChanged);
+        pagination.advance(incremental && paragraphs.size() > 256);
+    }
 
-        Paragraph openPara = null;
-        int openStart = -1;
-        int openEnd = -1;
-        double openY = 0;
+    /** Retains the partially filled page between FX turns. Only the current job may publish pages. */
+    private final class Pagination {
+        private final List<Paragraph> paragraphs;
+        private final List<List<PageFragment>> pages;
+        private final double width, height;
+        private final int dirtyStart, dirtyEnd;
+        private final boolean contentChanged;
+        private int next;
+        private List<PageFragment> page = new ArrayList<>();
+        private double y;
 
-        for (int index = firstParagraph; index < paragraphs.size(); index++) {
-            Paragraph p = paragraphs.get(index);
-            ParagraphDecoration decoration = p.getDecoration();
-            if (decoration != null && decoration.isPageBreakBefore() && !currentPage.isEmpty()) {
-                    closeOpenFragment(currentPage, openPara, openStart, openEnd, openY, currentY);
-                    openPara = null;
-                pages.add(currentPage);
-                currentPage = new ArrayList<>();
-                currentY = 0;
+        Pagination(List<Paragraph> paragraphs, int firstParagraph, int firstPage, double width, double height,
+                   int dirtyStart, int dirtyEnd, boolean contentChanged) {
+            this.paragraphs = paragraphs;
+            this.next = firstParagraph;
+            this.pages = new ArrayList<>(pageLayout.subList(0, firstPage));
+            this.width = width;
+            this.height = height;
+            this.dirtyStart = dirtyStart;
+            this.dirtyEnd = dirtyEnd;
+            this.contentChanged = contentChanged;
+        }
+
+        void advance(boolean incremental) {
+            if (pagination != this) return;
+            long started = System.nanoTime();
+            int first = next;
+            while (next < paragraphs.size()) {
+                addParagraph(paragraphs.get(next++));
+                if (incremental && (next - first >= 128 || System.nanoTime() - started >= 5_000_000L)) break;
             }
-
-            List<Line> lines = measureLines(p, contentWidth, dirtyStart, dirtyEnd, contentChanged);
-            for (Line line : lines) {
-                if ((!currentPage.isEmpty() || openPara != null)
-                        && currentY + line.height > contentHeight) {
-                    closeOpenFragment(currentPage, openPara, openStart, openEnd, openY, currentY);
-                    openPara = null;
-                    pages.add(currentPage);
-                    currentPage = new ArrayList<>();
-                    currentY = 0;
-                }
-                if (openPara != p) {
-                    closeOpenFragment(currentPage, openPara, openStart, openEnd, openY, currentY);
-                    openPara = null;
-                    openPara = p;
-                    openStart = line.start;
-                    openEnd = line.end;
-                    openY = currentY;
-                } else {
-                    openEnd = line.end;
-                }
-                currentY += line.height;
+            if (pagination != this) return;
+            boolean done = next == paragraphs.size();
+            if (done) {
+                if (!page.isEmpty() || pages.isEmpty()) pages.add(page);
+                pagination = null;
             }
-            // end of paragraph: close the fragment on the current page
-            closeOpenFragment(currentPage, openPara, openStart, openEnd, openY, currentY);
-            openPara = null;
+            // Only completed pages are published. A later turn can still add
+            // lines to the partial page without mutating a displayed fragment.
+            if (!done && first == 0 && pages.isEmpty()) {
+                clearPages();
+                setTotalPages(0);
+                repositionPages();
+            } else if (done || first == 0 || pages.size() != pageLayout.size()) {
+                var previous = pageLayout;
+                double offset = scrollOffset();
+                pageLayout = done ? pages : new ArrayList<>(pages);
+                setTotalPages(pageLayout.size());
+                repositionPages(previous);
+                if (incremental && first > 0 && offset > 0) scrollTo(offset);
+            }
+            if (done) scheduleCaretScroll();
+            else Platform.runLater(() -> advance(true));
         }
-        closeOpenFragment(currentPage, openPara, openStart, openEnd, openY, currentY);
-        openPara = null;
 
-        if (!currentPage.isEmpty()) {
-            pages.add(currentPage);
+        private void nextPage() {
+            pages.add(page);
+            page = new ArrayList<>();
+            y = 0;
         }
-        if (pages.isEmpty()) {
-            pages.add(new ArrayList<>()); // always at least one page
+
+        private void addParagraph(Paragraph paragraph) {
+            ParagraphDecoration decoration = paragraph.getDecoration();
+            if (decoration != null && decoration.isPageBreakBefore() && !page.isEmpty()) nextPage();
+            int start = -1;
+            int end = -1;
+            double top = y;
+            for (Line line : measureLines(paragraph, width, dirtyStart, dirtyEnd, contentChanged)) {
+                if ((!page.isEmpty() || start >= 0) && y + line.height > height) {
+                    if (start >= 0) page.add(new PageFragment(paragraph, start, end, top, y - top));
+                    nextPage();
+                    start = -1;
+                    top = 0;
+                }
+                if (start < 0) start = line.start;
+                end = line.end;
+                y += line.height;
+            }
+            if (start >= 0) page.add(new PageFragment(paragraph, start, end, top, y - top));
         }
-        return pages;
     }
 
     private static int findParagraphIndex(List<Paragraph> paragraphs, int position) {
@@ -655,13 +686,6 @@ public class DocumentView extends Pane {
             else high = middle;
         }
         return Math.max(0, low - 1);
-    }
-
-    private void closeOpenFragment(List<PageFragment> page, Paragraph openPara, int openStart,
-                                   int openEnd, double openY, double currentY) {
-        if (openPara != null) {
-            page.add(new PageFragment(openPara, openStart, openEnd, openY, currentY - openY));
-        }
     }
 
     /**
@@ -1073,7 +1097,7 @@ public class DocumentView extends Pane {
     }
 
     private void scrollCaretIntoView() {
-        if (viewModel == null || pageLayout.isEmpty() || getScene() == null) return;
+        if (viewModel == null || pageLayout.isEmpty() || getScene() == null || isPaginating()) return;
         int caret = viewModel.getCaretPosition();
         double viewportHeight = scrollPane.getViewportBounds().getHeight();
         if (caret < 0 || viewportHeight <= 0 || maxScroll() <= 0) return;

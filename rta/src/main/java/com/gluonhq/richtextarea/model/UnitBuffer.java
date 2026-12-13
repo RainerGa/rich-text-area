@@ -86,6 +86,7 @@ public class UnitBuffer {
         @Override public int size() { return values.size(); }
         private void changed(int index) {
             indexedUnits = Math.min(indexedUnits, index);
+            internalText = "";
             dirty = true;
         }
         @Override public Unit set(int index, Unit value) {
@@ -111,6 +112,7 @@ public class UnitBuffer {
         @Override protected void removeRange(int fromIndex, int toIndex) {
             for (Unit unit : values.subList(fromIndex, toIndex)) if (!fixedLength(unit)) dynamicUnits--;
             values.subList(fromIndex, toIndex).clear();
+            if (toIndex - fromIndex > 1024 && values.size() < toIndex / 2) values.trimToSize();
             modCount++;
             changed(fromIndex);
         }

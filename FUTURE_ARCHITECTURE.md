@@ -48,13 +48,25 @@ Für die folgenden Ziele werden Referenzgeräte und Schriftbestände pro Plattfo
 
 Dauern und Allokationen werden mit identischen Eingaben und JVM-Budgets gegen eine benannte Release-Basis verglichen. Windows und Linux benötigen eigene Messreihen. Plattformübergreifende Layouttests vergleichen auch Dokumentpositionen, Umbrüche und Ausgabereihenfolgen.
 
-## Stand nach den ersten Optimierungen
+## Implementierter Stand
 
 Die Piece Table liefert kleine Textbereiche direkt aus den betroffenen Segmenten. Stück-, Absatz- und Koordinatenabfragen verwenden Indizes. Lokale Änderungen aktualisieren nur die betroffenen sichtbaren Zellen und deren Koordinaten. Die Seitenansicht hält Seitenbeschreibungen vor und materialisiert sichtbare Seiten mit Vorlauf. Bildreferenzen sind begrenzt, und der periodische Cache-Thread entfällt.
 
-Die flachen Positionsindizes verschieben nach frühen Änderungen noch nachfolgende Einträge. Die Seitenansicht berechnet beim Öffnen weiterhin sämtliche Umbrüche synchron und kann nach einer Änderung bis zum letzten Absatz neu paginieren. Lange umgebrochene Einzelabsätze benötigen zusätzliche Textmessungen. Die Bilddekodierung in Vorschaugröße und eine Bytegrenze mit Kompaktierung für den Änderungspuffer gehören zum weiteren Ausbau.
+Bei lokalen Änderungen erhält die öffentliche Absatzliste ihre Änderungsmeldung. Die ungefilterte Viewport-Ansicht aktualisiert die betroffenen Zellen direkt und vermeidet eine zweite Aktualisierung durch JavaFX. Gleich formatierte Textstücke werden für die Anzeige zusammengefasst. Einfügemarke, Auswahl und Hervorhebungen erhalten nur bei Bedarf eigene Knoten im sichtbaren Bereich.
 
-### Vergleich mit 3.7-RG
+### Seitenlayout beim Öffnen
+
+Bei mehr als 256 Absätzen verteilt die automatische Paginierung die Messung über mehrere Durchläufe des JavaFX-Ereigniszyklus. Nach jedem Absatz prüft sie die Grenzen von 128 Absätzen oder 5 ms pro Durchlauf. Ein einzelner langer Absatz kann diese Zeit überschreiten. Fertige Seiten erscheinen schrittweise. Änderungen an Dokument oder Layout verwerfen die laufende Berechnung. Die nächste Berechnung kann einen gültigen Seitenanfang wiederverwenden.
+
+Während der Berechnung zeigt `getPageCount()` den Zwischenstand. `isPaginating()` erfasst vorgemerkte und laufende Berechnungen. Wer die exakte Gesamtzahl unmittelbar benötigt, kann mit `relayout()` die vollständige synchrone Berechnung anfordern.
+
+### Änderungspuffer
+
+Der Puffer packt je 64 aufeinanderfolgende einzelne Textzeichen zu einem Textblock. Die Positionen der Stücke bleiben dabei gültig. Undo entfernt die zurückgenommenen Einfügungen unmittelbar vom Pufferende und kann einen gepackten Block aufteilen. Redo stellt die Einheiten aus der Historie wieder her. Ein neuer Bearbeitungszweig gibt die alte Redo-Historie frei. Emoji, Bilder und andere atomare Einheiten behalten ihre Grenzen.
+
+Die flachen Positionsindizes verschieben nach frühen Änderungen noch nachfolgende Einträge. Die Undo-Historie kann weiterhin Speicher für gelöschte Inhalte halten. Ein konfigurierbares Bytebudget für die gesamte Historie und die Bilddekodierung in Vorschaugröße gehören zum weiteren Ausbau.
+
+### Erste Messung auf Commit 4da0dc1 im Vergleich mit 3.7-RG
 
 Lokale Messung unter Linux mit JDK 25 und JavaFX 25.0.4. Der Eingabetest sendet
 Tastaturereignisse in der Mitte eines Dokuments aus gleichförmigen Absätzen und
@@ -62,7 +74,7 @@ führt CSS und Layout synchron aus. Je Größe wurden 30 Eingaben nach acht
 Aufwärmeingaben erfasst. Angegebene Allokationen sind temporäre JVM-Allokationen
 auf dem FX-Thread. Die Seitenansicht wurde je Größe einmal geöffnet.
 
-| Szenario | 3.7-RG | Optimierter Branch |
+| Szenario | 3.7-RG | 4da0dc1 |
 | --- | ---: | ---: |
 | Eingabe bei 10.000 Absätzen, Median / P95 | 103,26 / 156,80 ms | 10,74 / 16,88 ms |
 | Eingabe bei 10.000 Absätzen, CPU / Allokation im Median | 97,19 ms / 30,36 MiB | 10,26 ms / 0,89 MiB |
@@ -71,8 +83,18 @@ auf dem FX-Thread. Die Seitenansicht wurde je Größe einmal geöffnet.
 | Seitenansicht mit 2.000 Absätzen, Öffnen / Allokation | 1.165,39 ms / 459,14 MiB | 259,64 ms / 34,34 MiB |
 | Abfrage von 80 Zeichen in einem fragmentierten Dokument mit 50.000 Absätzen, Allokation | 2.000.200 B | 160 B |
 
-Die erste Reihe mit 10.000 Absätzen liegt mit 16,88 ms für Eingabe einschließlich
-synchronem Layout knapp über 16 ms. Der wärmere Wiederholungslauf erreicht
-14,42 ms P95. Die gemessene Median-Allokation liegt weiterhin über dem
-künftigen P95-Budget von 256 KiB. Prozess-RSS, Langzeitsitzungen und die übrigen
-Plattformen brauchen eigene Messreihen.
+### Erneute Abnahme der Eingabe
+
+Die folgenden Messungen verwenden dieselbe Eingabefolge und ein Fenster von 960 × 700 Pixeln. Die JVM verwendet zwei sichtbare CPUs, 64 bis 768 MiB Heap und maximal 128 MiB direkten Pufferspeicher. Zeit und Allokation werden je Eingabe einschließlich synchronem CSS und Layout gemessen. Die Auswertung verwendet das 95. Perzentil der jeweiligen Messgröße nach acht Aufwärmeingaben. Die längere Reihe umfasst 120 gemessene Eingaben je Größe in einer eigenen JVM.
+
+Pro kurzer Messreihe wurde eine JVM gestartet. Sie bearbeitete nacheinander 200, 1.000, 10.000, 50.000, nochmals 10.000 und nochmals 1.000 Absätze. Die Tabelle zeigt je Größe die erste Messung pro JVM und das Maximum der P95-Allokationen aus allen kurzen und langen Reihen.
+
+| Absätze | Eingabe mit Layout P95, je 30 Eingaben in drei JVMs | Eingabe mit Layout P95, 120 Eingaben | Höchste P95-Allokation |
+| ---: | ---: | ---: | ---: |
+| 1.000 | 16,57 / 13,69 / 13,69 ms | 18,01 ms | 246,45 KiB |
+| 10.000 | 17,38 / 6,72 / 8,24 ms | 7,75 ms | 250,27 KiB |
+| 50.000 | 7,04 / 6,95 / 7,39 ms | 7,21 ms | 241,53 KiB |
+
+Bei 10.000 Absätzen lagen die Wiederholungen in derselben JVM bei 26,45 / 5,96 / 7,24 ms P95, bei 1.000 Absätzen bei 11,06 / 8,10 / 6,69 ms. In der Aufwärmreihe mit 200 Absätzen wurden 17,42 / 17,19 / 13,72 ms gemessen. In den letzten beiden JVMs betrug die CPU-Zeit auf dem FX-Thread für die erste Reihe mit 10.000 Absätzen 5,95 bzw. 8,08 ms P95.
+
+Die Allokationen lagen in allen Reihen unter 256 KiB P95. Die 16 ms P95 sind unter Linux erreichbar. Die Streuung der verstrichenen Zeit zeigt, dass einzelne Läufe die Grenze überschreiten. Die Messung endet nach dem synchronen Layout. Bildschirmdarstellung, Prozess-RSS, mehrstündige Sitzungen und andere Plattformen erfordern eigene Messungen.

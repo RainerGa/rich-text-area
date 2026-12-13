@@ -40,6 +40,38 @@ public class PieceTableTests {
     private static final Document FACE_MODEL = new Document("Original Text");
 
     @Test
+    void compactedAdditionsSurviveUndoRedoAndReplacementOfRedoHistory() {
+        var table = new PieceTable(new Document("ab"));
+        for (int i = 0; i < 256; i++) table.insert("x", i + 1);
+        Assertions.assertEquals(4, table.additionBuffer.getUnitList().size());
+        for (int i = 0; i < 70; i++) table.undo();
+        Assertions.assertEquals(186, table.additionBuffer.length());
+        Assertions.assertEquals("a" + "x".repeat(186) + "b", table.getText());
+        for (int i = 0; i < 70; i++) table.redo();
+        Assertions.assertEquals("a" + "x".repeat(256) + "b", table.getText());
+        table.decorate(2, 2, new ImageDecoration("image.png"));
+        table.insert("😀", 3);
+        String mixed = table.getText();
+        table.undo();
+        table.undo();
+        Assertions.assertEquals(256, table.additionBuffer.length());
+        table.redo();
+        table.redo();
+        Assertions.assertEquals(mixed, table.getText());
+        table.undo();
+        table.undo();
+        table.append("😀" + "z".repeat(20000));
+        table.undo();
+        table.append("new");
+        table.redo();
+        Assertions.assertEquals(259, table.additionBuffer.length());
+        Assertions.assertEquals("a" + "x".repeat(256) + "bnew", table.getText());
+        table.delete(1, 200);
+        table.undo();
+        Assertions.assertEquals("a" + "x".repeat(256) + "bnew", table.getText());
+    }
+
+    @Test
     void lineIndexAndRangeSurviveStructuralEditsAndAtomicUnits() {
         var table = new PieceTable(new Document("abc\ndef 😀 ghi\n"));
         Assertions.assertEquals(java.util.List.of(3, 13), table.getLineFeeds());

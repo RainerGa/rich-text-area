@@ -62,7 +62,9 @@ import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ChangeListener;
 import javafx.collections.FXCollections;
+import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
+import javafx.collections.transformation.TransformationList;
 import javafx.css.CssMetaData;
 import javafx.css.Styleable;
 import javafx.css.StyleableProperty;
@@ -339,6 +341,18 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     private final ParagraphListView paragraphListView;
     private final ObservableList<Paragraph> paragraphs = viewModel.getParagraphList();
+    // Local edits already refresh the affected cells. Forwarding a second update
+    // through ListView would rebuild the entire visible VirtualFlow.
+    private boolean updatingCellsDirectly;
+    private final ObservableList<Paragraph> listItems = new TransformationList<>(paragraphs) {
+        @Override public int getSourceIndex(int index) { return index; }
+        @Override public int getViewIndex(int index) { return index; }
+        @Override public Paragraph get(int index) { return paragraphs.get(index); }
+        @Override public int size() { return paragraphs.size(); }
+        @Override protected void sourceChanged(ListChangeListener.Change<? extends Paragraph> change) {
+            if (!updatingCellsDirectly) fireChange(change);
+        }
+    };
     private javafx.collections.transformation.FilteredList<Paragraph> visibleParagraphs;
 
     final ContextMenu contextMenu = new ContextMenu();
@@ -451,7 +465,12 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
                 && getSkinnable().getPresentation().isEmpty()
                 && paragraphs.size() == viewModel.getTextBuffer().getLineFeeds().size() + 1;
         invalidateParagraphHeights(event);
-        viewModel.updateParagraphs(event);
+        updatingCellsDirectly = localViewportEdit;
+        try {
+            viewModel.updateParagraphs(event);
+        } finally {
+            updatingCellsDirectly = false;
+        }
         if (this.attachedProperty.get()) {
             if (localViewportEdit) {
                 refreshEditedViewport(event);
@@ -911,7 +930,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         resources = ResourceBundle.getBundle("com.gluonhq.richtextarea.rich-text-area");
 
         paragraphListView = new ParagraphListView(control);
-        paragraphListView.setItems(paragraphs);
+        paragraphListView.setItems(listItems);
         paragraphListView.setFocusTraversable(false);
         getChildren().add(paragraphListView);
         paragraphListView.setCellFactory(p -> {
@@ -1016,7 +1035,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         java.util.Objects.requireNonNull(source);
         if (predicate == null) visibilitySources.remove(source); else visibilitySources.put(source, predicate);
         if (visibilitySources.isEmpty()) {
-            paragraphListView.setItems(paragraphs);
+            paragraphListView.setItems(listItems);
             visibleParagraphs = null;
         } else {
             if (visibleParagraphs == null) visibleParagraphs = new javafx.collections.transformation.FilteredList<>(paragraphs);

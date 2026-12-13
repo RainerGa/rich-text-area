@@ -45,6 +45,42 @@ class ForkControlTest {
             assertEquals(cached, skin().measureParagraphHeight(paragraph, 0), .01);
         }
     }
+    @Test void automaticPaginationYieldsAndDiscardsAnObsoleteDocument() throws Exception {
+        var completed = new CompletableFuture<Integer>();
+        var view = new DocumentView[1];
+        fx(() -> {
+            control.getSkin().dispose();
+            view[0] = new DocumentView();
+            control = view[0].getEditor();
+            control.enableViewportLayout();
+            stage.getScene().setRoot(new StackPane(view[0]));
+            stage.getScene().getRoot().applyCss();
+            stage.getScene().getRoot().layout();
+            view[0].setPageFormat(PageFormat.builder().margins(new javafx.geometry.Insets(300, 60, 300, 60)).build());
+            skin().getViewModel().openImmediately(new Document("obsolete\n".repeat(3000)));
+            Platform.runLater(() -> {
+                if (!view[0].isPaginating()) {
+                    completed.completeExceptionally(new AssertionError("Expected multiple FX turns"));
+                    return;
+                }
+                skin().getViewModel().openImmediately(new Document("replacement\n".repeat(600)));
+                Platform.runLater(new Runnable() {
+                    @Override public void run() {
+                        if (view[0].isPaginating()) Platform.runLater(this);
+                        else completed.complete(view[0].getPageCount());
+                    }
+                });
+            });
+        });
+        int count = completed.get(20, TimeUnit.SECONDS);
+        fx(() -> {
+            assertTrue(count > 2);
+            assertEquals(601, skin().getParagraphs().size());
+            view[0].relayout();
+            assertEquals(count, view[0].getPageCount());
+        });
+    }
+
     @Test void pagedViewportMaterializesOnlyNearbyPagesAndFollowsFarCaret() throws Exception {
         var view = new DocumentView[1];
         fx(() -> {
