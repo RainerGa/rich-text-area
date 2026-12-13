@@ -13,7 +13,7 @@ mvn -B -ntp -f integration/emoji-noto/pom.xml install
 mvn -B -ntp -f rta/pom.xml -Pfork-tests -Dmaven.source.skip=false -Dmaven.javadoc.skip=false install
 mvn -B -ntp -f samples/pom.xml verify
 python3 scripts/prepare_integration_tests.py integration
-mvn -B -ntp -f integration/pom.xml -Drichtextarea.version=3.7-RG verify
+mvn -B -ntp -f integration/pom.xml -Drichtextarea.version=3.8-RG verify
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/release_bundle.py --emoji integration/emoji-noto
 ```

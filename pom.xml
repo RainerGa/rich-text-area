@@ -6,7 +6,7 @@
     
     <groupId>com.gluonhq</groupId>
     <artifactId>rich-text-area-parent</artifactId>
-    <version>3.7-RG</version>
+    <version>3.8-RG</version>
     <packaging>pom</packaging>
     
     <name>Rich Text Area Parent</name>
