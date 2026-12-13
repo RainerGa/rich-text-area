@@ -399,7 +399,8 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     private record HeightEntry(double width, int start, int end, ParagraphDecoration decoration, double height) { }
     private final java.util.Map<Paragraph, HeightEntry> paragraphHeights = new java.util.IdentityHashMap<>();
     private TextBuffer heightBuffer;
-    private boolean textFlowRefreshPending;
+    private TextBuffer pendingBuffer;
+    private long pendingRevision;
     private final Consumer<TextBuffer.Event> textChangeListener = event -> {
         var attributes = viewModel.documentAttributesProperty().get();
         if (!attributes.annotations().isEmpty()) {
@@ -414,7 +415,8 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             // Commands can emit several buffer events while detached. Keep their
             // paragraph coordinates current, but measure only the committed state.
             viewModel.resetCharacterIterator();
-            textFlowRefreshPending = true;
+            pendingBuffer = viewModel.getTextBuffer();
+            pendingRevision = pendingBuffer.getRevision();
         }
     };
 
@@ -492,9 +494,12 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             }
 
             if (get()) {
-                if (textFlowRefreshPending) {
-                    textFlowRefreshPending = false;
-                    refreshTextFlow();
+                if (pendingBuffer != null) {
+                    // The last detached event already updated paragraph coordinates.
+                    boolean current = getSkinnable().isViewportLayout() && pendingBuffer == viewModel.getTextBuffer()
+                            && pendingRevision >= 0 && pendingBuffer.getRevision() == pendingRevision;
+                    pendingBuffer = null;
+                    refreshTextFlow(!current);
                 }
                 // bind control properties to viewModel properties, to forward the changes of the later
                 getSkinnable().textLengthProperty.bind(viewModel.textLengthProperty());
@@ -1125,10 +1130,14 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     // Reuse paragraph measurements and unchanged cell fragments across layout refreshes.
     private void refreshTextFlow() {
+        refreshTextFlow(true);
+    }
+
+    private void refreshTextFlow(boolean resetIterator) {
         objectsCacheEvictionTimer.pause();
         try {
             nonTextNodes.set(0);
-            viewModel.resetCharacterIterator();
+            if (resetIterator) viewModel.resetCharacterIterator();
             // this ensures changes in decoration are applied:
             if (!pageViewMode) {
                 paragraphListView.updateLayout();
@@ -1310,7 +1319,12 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         }
     }
 
+    void measureFullHeightIfVisible() {
+        if (!pageViewMode) computeFullHeight();
+    }
+
     private void computeFullHeight() {
+        if (!getSkinnable().needsFullHeight()) return;
         if (heightBuffer != viewModel.getTextBuffer()) {
             paragraphHeights.clear();
             heightBuffer = viewModel.getTextBuffer();

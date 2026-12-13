@@ -45,6 +45,52 @@ class ForkControlTest {
             assertEquals(cached, skin().measureParagraphHeight(paragraph, 0), .01);
         }
     }
+    @Test void viewportMeasuresOnFirstReadAndKeepsObserversCurrent() throws Exception {
+        fx(() -> {
+            control.enableViewportLayout();
+            double initial = control.fullHeightProperty.get();
+            var buffer = skin().getViewModel().getTextBuffer();
+            buffer.insert("first extra line\n", 0);
+            assertEquals(initial, control.fullHeightProperty.get());
+            double measured = control.getFullHeight();
+            assertTrue(measured > initial);
+            var changes = new ArrayList<Number>();
+            control.fullHeightProperty().addListener((o, old, value) -> changes.add(value));
+            buffer.insert("second extra line\n", 0);
+            assertFalse(changes.isEmpty());
+            assertTrue(changes.getLast().doubleValue() > measured);
+            buffer.undo();
+            assertEquals(measured, control.getFullHeight(), .01);
+        });
+    }
+
+    @Test void viewportRecyclesPlainTextButRebuildsInteractiveFragments() throws Exception {
+        fx(() -> {
+            control.enableViewportLayout();
+            var tile = new ParagraphTile(skin());
+            var first = new javafx.scene.text.Text("first");
+            tile.setParagraph(skin().getParagraphs().getFirst(), List.of(first), List.of(0), List.of());
+            var flow = tile.lookup(".text-flow");
+            assertNotNull(flow);
+            tile.setParagraph(null, null, null, null);
+            var changed = new javafx.scene.text.Text("third");
+            changed.setFill(Color.RED);
+            changed.setUnderline(true);
+            var third = skin().getParagraphs().get(2);
+            tile.setParagraph(third, List.of(changed), List.of(third.getStart()), List.of());
+            tile.updateLayout();
+            assertSame(flow, tile.lookup(".text-flow"));
+            assertEquals(third.getStart(), tile.getRangeStart());
+            assertEquals("third", first.getText());
+            assertEquals(Color.RED, first.getFill());
+            assertTrue(first.isUnderline());
+            changed.getProperties().put("rta.link", "https://example.org");
+            tile.setParagraph(third, List.of(changed), List.of(third.getStart()), List.of());
+            assertNotSame(flow, tile.lookup(".text-flow"));
+            tile.setParagraph(null, null, null, null);
+        });
+    }
+
     @Test void shiftedHeightCacheMatchesFreshLayoutThroughEditsAndHistory() throws Exception {
         fx(() -> {
             var buffer = skin().getViewModel().getTextBuffer(); freshHeights();

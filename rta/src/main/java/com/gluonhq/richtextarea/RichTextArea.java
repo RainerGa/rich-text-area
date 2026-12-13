@@ -117,15 +117,43 @@ public class RichTextArea extends Control {
        return documentProperty.get();
     }
 
+    private boolean viewportLayout;
+    private boolean fullHeightRequested;
+
+    /**
+     * Optimizes a scrollable viewport. The first request for the full height
+     * measures the whole document and restores continuous height updates.
+     * Call on the JavaFX application thread, preferably before showing the control.
+     */
+    public final void enableViewportLayout() {
+        viewportLayout = true;
+    }
+
+    boolean isViewportLayout() {
+        return viewportLayout;
+    }
+
+    boolean needsFullHeight() {
+        return !viewportLayout || fullHeightRequested;
+    }
+
+    private void requestFullHeight() {
+        if (fullHeightRequested) return;
+        fullHeightRequested = true;
+        if (viewportLayout && getSkin() instanceof RichTextAreaSkin skin) skin.measureFullHeightIfVisible();
+    }
+
     // fullHeightProperty
     /**
      * Returns the total height of the RichTextArea that allows showing all the content, without vertical scrollbars.
      */
     final ReadOnlyDoubleWrapper fullHeightProperty = new ReadOnlyDoubleWrapper(this, "fullHeight");
     public final ReadOnlyDoubleProperty fullHeightProperty() {
+       requestFullHeight();
        return fullHeightProperty.getReadOnlyProperty();
     }
     public final double getFullHeight() {
+       requestFullHeight();
        return fullHeightProperty.get();
     }
 

@@ -45,16 +45,20 @@ public final class EditorPresentation {
         update();
     }
     Node graphic(int start) {
+        if (graphics.isEmpty()) return null;
         List<Node> nodes = new ArrayList<>();
         for (var factory : graphics.values()) { Node node = factory.apply(start); if (node != null) nodes.add(node); }
         return nodes.isEmpty() ? null : new javafx.scene.layout.HBox(3, nodes.toArray(Node[]::new));
     }
     public List<OverlayRange> ranges(int start, int end) {
+        if (layers.isEmpty()) return List.of();
         return layers.values().stream().flatMap(layer -> layer.ranges().stream())
                 .filter(range -> range.start() < end && range.end() > start)
                 .sorted(Comparator.comparingInt(OverlayRange::priority)).toList();
     }
+    boolean isEmpty() { return layers.isEmpty() && graphics.isEmpty(); }
     void edited(TextBuffer.Event event) {
+        if (isEmpty()) return;
         int position, removed, inserted;
         if (event instanceof TextBuffer.InsertEvent insert) {
             position = insert.getPosition(); removed = 0;
@@ -62,7 +66,6 @@ public final class EditorPresentation {
         } else if (event instanceof TextBuffer.DeleteEvent delete) {
             position = delete.getPosition(); removed = delete.getLength(); inserted = 0;
         } else return;
-        if (layers.isEmpty() && graphics.isEmpty()) return;
         layers.replaceAll((id, layer) -> !layer.shift() ? new Layer(false, List.of()) : new Layer(true,
                 layer.ranges().stream().flatMap(range -> {
                     int start = moved(range.start(), position, removed, inserted, true);

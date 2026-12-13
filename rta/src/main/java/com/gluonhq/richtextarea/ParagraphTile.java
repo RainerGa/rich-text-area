@@ -99,6 +99,7 @@ class ParagraphTile extends HBox {
     //     and has a grid of cxr layers
 
     private Paragraph paragraph;
+    private ParagraphDecoration reusableDecoration;
     /** Start offset (inclusive) of the document range rendered by this tile. */
     private int rangeStart;
     /** End offset (exclusive) of the document range rendered by this tile. */
@@ -139,10 +140,44 @@ class ParagraphTile extends HBox {
 
     void setParagraph(Paragraph paragraph, List<Node> fragments, List<Integer> positions, List<IndexRangeColor> background) {
         if (paragraph == null) {
+            // VirtualFlow temporarily clears cells while rebuilding. Keep at most
+            // one plain layer per detached cell and release all model listeners.
+            if (reusableDecoration != null) {
+                this.paragraph = null;
+                rangeStart = rangeEnd = 0;
+                viewModel.caretPositionProperty().removeListener(caretPositionListener);
+                viewModel.selectionProperty().removeListener(selectionListener);
+                layers.getFirst().reset();
+                graphicBox.getChildren().clear();
+                return;
+            }
             setParagraphFragment(null, null, null, null, 0, 0);
             return;
         }
+        // Preserve the attached JavaFX graph for ordinary text. Rich content
+        // has additional handlers or geometry that must be rebuilt from scratch.
+        var decoration = paragraph.getDecoration();
+        boolean plain = control.isViewportLayout() && !decoration.hasTableDecoration()
+                && decoration.getGraphicType() == ParagraphDecoration.GraphicType.NONE
+                && control.getPresentation().isEmpty() && background.isEmpty()
+                && fragments.stream().allMatch(node -> node instanceof Text
+                        && (!node.hasProperties() || !node.getProperties().containsKey("rta.link")));
+        if (plain && decoration.equals(reusableDecoration)) {
+            if (this.paragraph == null) {
+                viewModel.caretPositionProperty().addListener(caretPositionListener);
+                viewModel.selectionProperty().addListener(selectionListener);
+            }
+            this.paragraph = paragraph;
+            Layer layer = layers.getFirst();
+            layer.start = rangeStart = paragraph.getStart();
+            layer.end = rangeEnd = paragraph.getEnd();
+            layer.refreshText(fragments);
+            graphicBox.getChildren().clear();
+            updateGraphicBox(layer, control.getParagraphGraphicFactory(), true, true);
+            return;
+        }
         setParagraphFragment(paragraph, fragments, positions, background, paragraph.getStart(), paragraph.getEnd());
+        if (plain) reusableDecoration = decoration;
     }
 
     /**
@@ -165,6 +200,7 @@ class ParagraphTile extends HBox {
     void setParagraphFragment(Paragraph paragraph, List<Node> fragments, List<Integer> positions,
                               List<IndexRangeColor> background, int startOffset, int endOffset,
                               boolean firstFragment, boolean lastFragment) {
+        reusableDecoration = null;
         layers.forEach(Layer::reset);
         layers.clear();
         graphicBox.getChildren().clear();
@@ -508,7 +544,7 @@ class ParagraphTile extends HBox {
         private final javafx.scene.Group overlayLines = new javafx.scene.Group();
         private double textFlowLayoutX, textFlowLayoutY;
 
-        private final int start, end;
+        private int start, end;
         private final boolean isTableCell;
 
         public Layer(int start, int end, boolean isTableCell) {
@@ -615,6 +651,24 @@ class ParagraphTile extends HBox {
                     line.setOpacity(range.opacity()); line.setLayoutX(textFlowLayoutX); line.setLayoutY(textFlowLayoutY);
                     overlayLines.getChildren().add(line);
                 }
+            }
+        }
+
+        private void refreshText(List<Node> fragments) {
+            var children = textFlow.getChildren();
+            if (children.size() != fragments.size()) {
+                children.setAll(fragments);
+                return;
+            }
+            for (int i = 0; i < children.size(); i++) {
+                Text old = (Text) children.get(i);
+                Text next = (Text) fragments.get(i);
+                if (!Objects.equals(old.getText(), next.getText())) old.setText(next.getText());
+                if (!Objects.equals(old.getFont(), next.getFont())) old.setFont(next.getFont());
+                if (!Objects.equals(old.getFill(), next.getFill())) old.setFill(next.getFill());
+                if (old.getTextOrigin() != next.getTextOrigin()) old.setTextOrigin(next.getTextOrigin());
+                if (old.isUnderline() != next.isUnderline()) old.setUnderline(next.isUnderline());
+                if (old.isStrikethrough() != next.isStrikethrough()) old.setStrikethrough(next.isStrikethrough());
             }
         }
 

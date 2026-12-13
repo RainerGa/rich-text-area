@@ -89,3 +89,17 @@ gecachten Text, führt aber keine Erweiterungen aus. `Fields.snapshotStored`
 kopiert die gespeicherte Konfiguration eingebauter Felder und lehnt unbekannte
 Unterklassen vor Methodenaufrufen ab. Für Feldauswertung und Stilvererbung gelten
 weiterhin die experimentellen Grenzen der Release-Hinweise.
+
+
+## Scrollable viewport (unreleased) / Scrollbare Ansicht (unveröffentlicht)
+
+Call `RichTextArea.enableViewportLayout()` on the FX thread for a control in a
+fixed viewport. Plain rows reuse their text nodes. The first call to
+`getFullHeight()` or `fullHeightProperty()` enables continuous document
+measurement again. Page layout and explicit paragraph measurements remain available.
+
+Für eine Ansicht mit fester Höhe kann die Anwendung auf dem FX-Thread
+`RichTextArea.enableViewportLayout()` aufrufen. Einfache Zeilen verwenden ihre
+Textknoten erneut. Der erste Aufruf von `getFullHeight()` oder
+`fullHeightProperty()` aktiviert wieder die laufende Messung des Gesamtdokuments.
+Seitenlayout und explizite Absatzmessungen bleiben verfügbar.
