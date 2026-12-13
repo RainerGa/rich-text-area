@@ -265,14 +265,14 @@ Diese Kombination könnte zu einer kumulativen Verschiebung führen, die den Cur
 Die Anwendung wurde erfolgreich kompiliert und ausgeführt:
 
 ```bash
-cd /home/rainer/Downloads/rich-text-area-1.2.5/rta
+# Run from the repository root
+cd rta
 ../mvnw exec:java -Dexec.mainClass=com.gluonhq.richtextarea.ui.CursorErrorHypothesisTest -Dexec.classpathScope=test
 ```
 
 **Build-Status:** ✅ SUCCESS  
 **Laufzeit:** 2:10 min  
 **JavaFX-Version:** OpenJFX 21  
-**Ausgabe:** Siehe Log-Datei `/tmp/cline/background-1784051883501-h6c784u.log`
 
 ---
 
