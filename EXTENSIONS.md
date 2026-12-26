@@ -37,6 +37,10 @@ Persisting new attributes requires a host format that explicitly retains them.
 
 `TableDecoration` accepts positive finite relative column widths, one per column,
 or an empty array for equal widths. Width arrays are copied on input/output.
+Each cell owns the insertion position before its separator. Clicking or dragging
+past the text stays in that cell. A table at the end of the document also
+supports an empty last cell without an extra newline.
+
 `Fields.PluginField` stores literal identifiers, configuration and cached text;
 it does not execute extensions. `Fields.snapshotStored` copies built-in field
 configuration and rejects unknown subclasses before calling their methods.
@@ -84,7 +88,12 @@ Hostanwendung ausdrücklich unterstützt werden.
 
 `TableDecoration` akzeptiert positive endliche relative Spaltenbreiten, eine je
 Spalte, oder ein leeres Array für gleiche Breiten. Eingabe-/Ausgabearrays werden
-kopiert. `Fields.PluginField` speichert literale Kennungen, Konfiguration und
+kopiert. Die Einfügeposition vor dem Zelltrenner gehört zur jeweiligen Zelle.
+Klicken und Ziehen hinter das letzte Zeichen bleiben in dieser Zelle. Am
+Dokumentende kann die letzte Zelle auch ohne abschließenden Zeilenumbruch
+leer sein.
+
+`Fields.PluginField` speichert literale Kennungen, Konfiguration und
 gecachten Text, führt aber keine Erweiterungen aus. `Fields.snapshotStored`
 kopiert die gespeicherte Konfiguration eingebauter Felder und lehnt unbekannte
 Unterklassen vor Methodenaufrufen ab. Für Feldauswertung und Stilvererbung gelten
