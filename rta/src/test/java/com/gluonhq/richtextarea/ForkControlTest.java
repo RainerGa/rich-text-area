@@ -6,9 +6,17 @@ import com.gluonhq.richtextarea.viewmodel.ActionCmdFactory;
 import java.util.*;
 import java.util.concurrent.*;
 import javafx.application.Platform;
+import javafx.scene.Node;
 import javafx.scene.Scene;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.paint.Color;
+import javafx.scene.shape.Path;
+import javafx.scene.text.TextFlow;
 import javafx.stage.Stage;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +46,141 @@ class ForkControlTest {
         fx(() -> { if (stage != null) stage.close(); if (control != null && control.getSkin() != null) control.getSkin().dispose(); });
     }
     private RichTextAreaSkin skin() { return (RichTextAreaSkin) control.getSkin(); }
+
+    private static final String BEFORE = "Before\n";
+    private static final String TABLE = "One\u200bA\u200bTwo\u200b\u200bThree\u200bC\n";
+    private static final String AFTER = "After";
+    private static final int THIRD_WORD_END = BEFORE.length() + TABLE.indexOf("\u200bC");
+
+    private void openTable() throws Exception {
+        openTable(TABLE, AFTER);
+    }
+
+    private void openTable(String contents, String suffix) throws Exception {
+        fx(() -> {
+            control.enableViewportLayout();
+            var text = TextDecoration.builder().presets().build();
+            var plain = ParagraphDecoration.builder().presets().build();
+            var table = ParagraphDecoration.builder().presets().tableDecoration(new TableDecoration(3, 2)).build();
+            var runs = new ArrayList<DecorationModel>();
+            runs.add(new DecorationModel(0, BEFORE.length(), text, plain));
+            runs.add(new DecorationModel(BEFORE.length(), contents.length(), text, table));
+            if (!suffix.isEmpty()) runs.add(new DecorationModel(BEFORE.length() + contents.length(), suffix.length(), text, plain));
+            skin().getViewModel().openImmediately(new Document(BEFORE + contents + suffix, runs, 0));
+            control.requestFocus();
+            control.applyCss();
+            control.layout();
+        });
+    }
+
+    private Node cell(int row, int column) {
+        var grid = (GridPane) control.lookup(".table");
+        return grid.getChildren().stream().filter(node -> GridPane.getRowIndex(node) == row
+                && GridPane.getColumnIndex(node) == column).findFirst().orElseThrow();
+    }
+
+    private void pointAfterText(Node cell, boolean drag) {
+        var flow = (TextFlow) cell.lookup(".text-flow");
+        double x = flow.getChildren().getLast().getBoundsInParent().getMaxX() + 3;
+        double y = flow.getHeight() / 2;
+        assertTrue(flow.contains(x, y));
+        var scene = flow.localToScene(x, y);
+        var screen = flow.localToScreen(x, y);
+        var event = new MouseEvent(drag ? MouseEvent.MOUSE_DRAGGED : MouseEvent.MOUSE_PRESSED, scene.getX(), scene.getY(),
+                screen.getX(), screen.getY(), MouseButton.PRIMARY, 1, false, false, false, false,
+                true, false, false, false, false, true, null);
+        if (drag) tileOf(cell).mouseDraggedListener(event);
+        else flow.fireEvent(event);
+    }
+
+    private ParagraphTile tileOf(Node node) {
+        while (!(node instanceof ParagraphTile)) node = node.getParent();
+        return (ParagraphTile) node;
+    }
+
+    @Test void tableClickAfterWordTypesBeforeCellSeparator() throws Exception {
+        openTable();
+        fx(() -> pointAfterText(cell(2, 0), false));
+        fx(() -> {
+            var model = skin().getViewModel();
+            int clicked = model.getCaretPosition();
+            control.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, "x", "", KeyCode.UNDEFINED, false, false, false, false));
+            assertAll(() -> assertEquals(THIRD_WORD_END, clicked),
+                    () -> assertEquals(BEFORE + TABLE.replace("Three", "Threex") + AFTER, model.getTextBuffer().getText()));
+        });
+    }
+
+    @Test void tableOnlyDrawsCaretInItsOwnCell() throws Exception {
+        openTable();
+        fx(() -> skin().getViewModel().setCaretPosition(THIRD_WORD_END));
+        fx(() -> {
+            var target = cell(2, 0);
+            assertOnlyCaret(target);
+            var bounds = tileOf(target).getCaretBounds(target, THIRD_WORD_END);
+            assertNotNull(bounds);
+            assertTrue(target.getLayoutBounds().contains(bounds.getCenterX(), bounds.getCenterY()));
+            assertEquals(BEFORE.length() + TABLE.indexOf("Two") + 3, tileOf(target).getNextTableCellPosition(false));
+        });
+    }
+
+    private void assertOnlyCaret(Node target) {
+        var drawn = control.lookupAll(".caret").stream()
+                .filter(node -> node instanceof Path path && !path.getElements().isEmpty()).toList();
+        assertEquals(1, drawn.size());
+        assertSame(target.lookup(".caret"), drawn.getFirst());
+    }
+
+    @Test void tableHomeAndEndStayInClickedCell() throws Exception {
+        openTable();
+        fx(() -> pointAfterText(cell(2, 0), false));
+        fx(() -> control.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.HOME,
+                false, false, false, false)));
+        fx(() -> {
+            assertEquals(BEFORE.length() + TABLE.indexOf("Three"), skin().getViewModel().getCaretPosition());
+            control.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.END,
+                    false, false, false, false));
+        });
+        fx(() -> {
+            assertEquals(THIRD_WORD_END, skin().getViewModel().getCaretPosition());
+            assertOnlyCaret(cell(2, 0));
+        });
+    }
+
+    @Test void tableAtDocumentEndIncludesLastCellWithOrWithoutText() throws Exception {
+        for (String contents : List.of(TABLE.stripTrailing(), TABLE.substring(0, TABLE.indexOf('C')))) {
+            openTable(contents, "");
+            fx(() -> pointAfterText(cell(2, 0), false));
+            fx(() -> {
+                assertEquals(THIRD_WORD_END, skin().getViewModel().getCaretPosition());
+                assertOnlyCaret(cell(2, 0));
+                pointAfterText(cell(2, 1), false);
+            });
+            fx(() -> {
+                assertOnlyCaret(cell(2, 1));
+                assertEquals(BEFORE.length() + contents.length(), skin().getViewModel().getCaretPosition());
+                control.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, "x", "", KeyCode.UNDEFINED, false, false, false, false));
+                assertEquals(BEFORE + contents + "x", skin().getViewModel().getTextBuffer().getText());
+            });
+        }
+    }
+
+    @Test void tableEmptyCellDragAndLastCellRespectDelimiters() throws Exception {
+        openTable();
+        fx(() -> {
+            var model = skin().getViewModel();
+            pointAfterText(cell(1, 1), false);
+            int emptyCell = BEFORE.length() + TABLE.indexOf("\u200bThree");
+            assertEquals(emptyCell, model.getCaretPosition());
+            pointAfterText(cell(2, 0), true);
+            assertEquals(emptyCell, model.getSelection().getStart());
+            assertEquals(THIRD_WORD_END, model.getSelection().getEnd());
+            assertEquals(THIRD_WORD_END, model.getCaretPosition());
+            pointAfterText(cell(2, 1), false);
+            assertEquals(BEFORE.length() + TABLE.length() - 1, model.getCaretPosition());
+            assertFalse(model.getSelection().isDefined());
+        });
+    }
+
     private void freshHeights() {
         for (var paragraph : skin().getParagraphs()) {
             double cached = skin().measureParagraphHeight(paragraph, 0);

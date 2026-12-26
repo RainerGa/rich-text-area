@@ -129,6 +129,19 @@ public class AppendOnlyUnitBuffer extends UnitBuffer {
     }
 
     @Override
+    void appendInternalText(StringBuilder target, int from, int to) {
+        if (from == to) return;
+        int index = unitIndex(from);
+        int start = startOf(index);
+        while (from < to) {
+            int end = Math.min(to, unitLengths[index]);
+            target.append(unitList.get(index).getInternalText(), from - start, end - start);
+            start = unitLengths[index++];
+            from = end;
+        }
+    }
+
+    @Override
     char internalCharAt(int offset) {
         int index = unitIndex(offset);
         return unitList.get(index).getInternalText().charAt(offset - startOf(index));

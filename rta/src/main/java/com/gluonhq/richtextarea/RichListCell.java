@@ -271,9 +271,6 @@ class RichListCell extends ListCell<Paragraph> {
                                 final Text textNode = buildText(tableText, (TextDecoration) decoration);
                                 textNode.getProperties().put(TABLE_SEPARATOR, tp.getAndAdd(tableText.length()));
                                 fragments.add(textNode);
-                                if (text.substring(s.get()).contains("\n")) {
-                                    positions.add(tp.get());
-                                }
                             }
                         } else {
                             final Node node = buildNode(unit, (TextDecoration) decoration);
@@ -304,6 +301,11 @@ class RichListCell extends ListCell<Paragraph> {
                     richTextAreaSkin.nonTextNodes.incrementAndGet();
                 }
             });
+            if (item.getDecoration().hasTableDecoration()) {
+                // The last cell ends with its paragraph, even without a trailing
+                // linefeed or when the final separator is the last character.
+                positions.add(item.getEnd());
+            }
             // A final empty paragraph has no model fragment (not even a linefeed).
             // Give it the same view-only glyph as other empty lines so its flow
             // has a line height and a clickable area. Never insert it in the buffer.

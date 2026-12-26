@@ -37,6 +37,161 @@ import java.util.function.Consumer;
 
 public class PieceTableTests {
 
+    @Test
+    void rangeExportMergesEqualStylesAndPreservesAtomicUnits() {
+        // Empty documents previously returned empty text even for an outlying range.
+        Assertions.assertEquals("", new PieceTable(new Document()).getText(-Integer.MAX_VALUE, Integer.MAX_VALUE));
+        var plain = TextDecoration.builder().presets().build();
+        var bold = TextDecoration.builder().presets().fontWeight(FontWeight.BOLD).build();
+        var paragraph = ParagraphDecoration.builder().presets().build();
+        var table = new PieceTable(new Document("ab😀cd\n", java.util.List.of(
+                new DecorationModel(0, 1, plain, paragraph),
+                new DecorationModel(1, 3, plain, paragraph),
+                new DecorationModel(4, 3, bold, paragraph)), 0));
+        table.insert("XYZ", 1);
+        Assertions.assertEquals("aXYZb😀cd\n", table.getText());
+        // The middle range starts in the addition buffer and ends in original text.
+        Assertions.assertEquals("YZb😀c", table.getText(2, 7));
+        var runs = table.getDecorationModelList(2, 7);
+        Assertions.assertEquals(java.util.List.of(
+                new DecorationModel(0, 5, plain, paragraph),
+                new DecorationModel(5, 1, bold, paragraph)), runs);
+        var original = table.getText();
+        table.undo();
+        Assertions.assertEquals("ab😀cd\n", table.getText());
+        table.redo();
+        Assertions.assertEquals(original, table.getText());
+        Assertions.assertEquals(runs, table.getDecorationModelList(2, 7));
+    }
+
+    @Test
+    void fullExportTracksTextEditsBeforeLengthNotificationsAndSurvivesFormatting() {
+        var table = new PieceTable(new Document("abc"));
+        String first = table.getText();
+        table.decorate(0, 2, TextDecoration.builder().fontWeight(FontWeight.BOLD).build());
+        Assertions.assertSame(first, table.getText());
+        var observed = new java.util.ArrayList<String>();
+        table.textLengthProperty().addListener((value, before, after) -> observed.add(table.getText()));
+        table.insert("X", 1);
+        table.delete(2, 1);
+        table.undo();
+        table.redo();
+        table.append("!");
+        table.decorate(0, 0, new ImageDecoration("image.png"));
+        table.undo();
+        table.redo();
+        Assertions.assertEquals(java.util.List.of("aXbc", "aXc", "aXbc", "aXc", "aXc!",
+                "image.pngaXc!", "aXc!", "image.pngaXc!"), observed);
+        Assertions.assertEquals(table.getText(0, table.getTextLength()), table.getText());
+    }
+
+    @Test
+    void fullExportRefreshesOffsetsAfterEmojiSpellingChanges() {
+        var table = new PieceTable(new Document("a😀b"));
+        var emoji = ((EmojiUnit) table.originalText.getUnitList().get(1)).getEmoji();
+        String original = emoji.getUnified();
+        try {
+            Assertions.assertEquals("a😀b", table.getText());
+            emoji.setUnified("1F602-200D-1F600");
+            Assertions.assertEquals("a" + emoji.character() + "b", table.getText());
+            int start = 1 + emoji.character().length();
+            Assertions.assertEquals(start, table.getExportedPosition(2));
+            Assertions.assertEquals(2, table.getInternalPosition(start));
+        } finally {
+            emoji.setUnified(original);
+        }
+    }
+
+    @Test
+    void deterministicEditsKeepCoordinatesAndHistory() {
+        var random = new java.util.Random(0x5EED);
+        for (int round = 0; round < 100; round++) {
+            var buffer = new PieceTable(new Document("abc\ndef"));
+            var expected = new StringBuilder("abc\ndef");
+            for (int step = 0; step < 1000; step++) {
+                String before = expected.toString();
+                if (expected.isEmpty() || random.nextBoolean()) {
+                    int at = random.nextInt(expected.length() + 1);
+                    String text = random.nextInt(8) == 0 ? "\n" : "x";
+                    buffer.insert(text, at);
+                    expected.insert(at, text);
+                } else {
+                    int at = random.nextInt(expected.length());
+                    int count = 1 + random.nextInt(Math.min(3, expected.length() - at));
+                    buffer.delete(at, count);
+                    expected.delete(at, at + count);
+                }
+                if (step % 11 == 0) {
+                    buffer.undo();
+                    Assertions.assertEquals(before, buffer.getText());
+                    buffer.redo();
+                }
+                Assertions.assertEquals(expected.toString(), buffer.getText());
+                Assertions.assertEquals(expected.length(), buffer.getExportedPosition(expected.length()));
+                for (int i = 0; i < expected.length(); i++) {
+                    Assertions.assertEquals(expected.charAt(i), buffer.charAt(i));
+                    Assertions.assertEquals(i, buffer.getInternalPosition(i));
+                }
+            }
+        }
+    }
+
+    @Test
+    void exportedOffsetsAcrossAtomicUnitsSurviveSplices() {
+        var buffer = new PieceTable(new Document("a😀b😀c"));
+        buffer.insert("xx", 1);
+        Assertions.assertEquals(5, buffer.getExportedPosition(4));
+        buffer.delete(1, 3);
+        Assertions.assertEquals("ab😀c", buffer.getText());
+        Assertions.assertEquals(4, buffer.getExportedPosition(3));
+        buffer.undo();
+        buffer.undo();
+        Assertions.assertEquals(5, buffer.getInternalPosition(7));
+        Assertions.assertEquals("a😀b😀c", buffer.getText());
+    }
+
+    @Test
+    void formattingSplicesPreserveExportedCoordinatesAndHistory() {
+        var plain = TextDecoration.builder().presets().build();
+        var paragraph = ParagraphDecoration.builder().presets().build();
+        var bold = TextDecoration.builder().fontWeight(FontWeight.BOLD).build();
+        var centered = ParagraphDecoration.builder().alignment(javafx.scene.text.TextAlignment.CENTER).build();
+        String text = "a😀b\nsecond\n";
+        var table = new PieceTable(new Document(text, java.util.List.of(
+                new DecorationModel(0, 4, plain, paragraph),
+                new DecorationModel(4, text.length() - 4, plain, paragraph),
+                new DecorationModel(text.length(), 0, plain, paragraph)), 0));
+        table.insert("x", 1);
+        String expected = table.getText();
+        int length = table.getTextLength();
+        int[] positions = java.util.stream.IntStream.rangeClosed(0, length)
+                .map(table::getExportedPosition).toArray();
+        var random = new java.util.Random(0xFA7);
+        for (int step = 0; step < 100; step++) {
+            int start = random.nextInt(length + 1);
+            int end = start + random.nextInt(length - start + 1);
+            var before = table.getDecorationModelList(0, length);
+            table.decorate(start, end, step % 2 == 0 ? bold : centered);
+            var after = table.getDecorationModelList(0, length);
+            verifyFormattingCoordinates(table, expected, positions);
+            table.undo();
+            Assertions.assertEquals(before, table.getDecorationModelList(0, length));
+            verifyFormattingCoordinates(table, expected, positions);
+            table.redo();
+            Assertions.assertEquals(after, table.getDecorationModelList(0, length));
+            verifyFormattingCoordinates(table, expected, positions);
+        }
+    }
+
+    private static void verifyFormattingCoordinates(PieceTable table, String expected, int[] positions) {
+        Assertions.assertEquals(expected, table.getText());
+        Assertions.assertEquals(positions.length - 1, table.getTextLength());
+        for (int i = 0; i < positions.length; i++) {
+            Assertions.assertEquals(positions[i], table.getExportedPosition(i));
+            Assertions.assertEquals(i, table.getInternalPosition(positions[i]));
+        }
+    }
+
     private static final Document FACE_MODEL = new Document("Original Text");
 
     @Test

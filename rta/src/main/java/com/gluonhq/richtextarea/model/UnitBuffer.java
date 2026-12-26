@@ -69,6 +69,10 @@ public class UnitBuffer {
     private int indexedUnits;
     private int dynamicUnits;
 
+    boolean hasDynamicUnits() {
+        return dynamicUnits != 0;
+    }
+
     private static boolean fixedLength(Unit unit) {
         // EmojiUnit wraps mutable Emoji metadata, including its empty/nonempty state.
         return unit != null && (unit.getClass() == TextUnit.class
@@ -169,6 +173,10 @@ public class UnitBuffer {
 
     String internalSlice(int from, int to) {
         return getInternalText().substring(from, to);
+    }
+
+    void appendInternalText(StringBuilder target, int from, int to) {
+        target.append(getInternalText(), from, to);
     }
 
     char internalCharAt(int offset) {
