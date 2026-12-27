@@ -47,6 +47,54 @@ class ForkFeaturesTest {
         emoji.setUnified("--"); assertRanges(buffer);
     }
 
+    @Test void emojiTextAndRangesTrackMutableSharedMetadata() {
+        var first = new com.gluonhq.emoji.Emoji();
+        first.setUnified("1F600");
+        var second = new com.gluonhq.emoji.Emoji();
+        second.setUnified("1F601");
+        var head = new TextUnit("head");
+        var firstUnit = new EmojiUnit(first);
+        var secondUnit = new EmojiUnit(second);
+        var buffer = new UnitBuffer(java.util.List.of(head, firstUnit, new TextUnit("middle"),
+                secondUnit, firstUnit, new TextUnit("tail")));
+        assertRanges(buffer);
+        first.setUnified("--");
+        assertRanges(buffer);
+        second.setUnified("1F602-200D-1F600");
+        assertRanges(buffer);
+        assertEquals("", firstUnit.getText());
+        assertEquals(second.character(), secondUnit.getText());
+        first.setUnified("1F603");
+        assertEquals(first.character(), firstUnit.getText());
+        assertRanges(buffer);
+        buffer.getUnitList().remove(firstUnit);
+        assertRanges(buffer);
+        second.setUnified("invalid");
+        assertSame(head, buffer.getUnitWithRange(0, 3));
+        assertThrows(NumberFormatException.class, () -> buffer.getUnitWithRange(10, 11));
+        second.setUnified("1F601");
+        assertRanges(buffer);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var custom = new com.gluonhq.emoji.Emoji() {
+            @Override public String character() {
+                calls.incrementAndGet();
+                return "x";
+            }
+        };
+        // A custom implementation must retain its sequential evaluation order.
+        buffer.getUnitList().addLast(new EmojiUnit(custom));
+        assertSame(head, buffer.getUnitWithRange(0, 3));
+        assertEquals(0, calls.get());
+        var customUnit = new EmojiUnit(custom);
+        assertEquals("x", customUnit.getText());
+        assertEquals("x", customUnit.getText());
+        assertEquals(2, calls.get());
+        buffer.getUnitList().removeLast();
+        assertRanges(buffer);
+        buffer.getUnitList().removeIf(unit -> unit instanceof EmojiUnit);
+        assertRanges(buffer);
+    }
+
     private static void assertRanges(UnitBuffer buffer) {
         int length = buffer.length();
         for (int start = -1; start <= length + 1; start++) {

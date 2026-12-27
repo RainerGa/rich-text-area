@@ -29,6 +29,7 @@ package com.gluonhq.richtextarea;
 
 import com.gluonhq.richtextarea.model.Paragraph;
 import com.gluonhq.richtextarea.model.ParagraphDecoration;
+import com.gluonhq.richtextarea.model.TextBuffer;
 import com.gluonhq.richtextarea.model.TextDecoration;
 import com.gluonhq.richtextarea.viewmodel.RichTextAreaViewModel;
 import javafx.animation.KeyFrame;
@@ -128,9 +129,20 @@ class ParagraphTile extends HBox {
             updateSelection(selection);
             return;
         }
+        if (selectionPending) return;
+        if (selection == null || !selection.isDefined() || selection.getStart() >= rangeEnd
+                || selection.getEnd() < rangeStart) {
+            boolean painted = false;
+            for (Layer layer : layers) {
+                if (!layer.selectionShape.getElements().isEmpty()) {
+                    painted = true;
+                    break;
+                }
+            }
+            if (!painted) return;
+        }
         // A formatting transaction can clear and restore the same selection.
         // Paint its final state once, unless the cell layout has already done so.
-        if (selectionPending) return;
         selectionPending = true;
         Platform.runLater(() -> {
             if (!selectionPending) return;
@@ -330,13 +342,17 @@ class ParagraphTile extends HBox {
                 }
                 Layer layer = new Layer(positions.get(index), positions.get(index + 1), true);
                 ParagraphDecoration pd = ParagraphDecoration.builder().fromDecoration(decoration).alignment(ta[i][j]).build();
-                int tableIndex = index;
-                layer.setContent(fragments.stream()
+                List<Node> cellFragments = fragments.stream()
                         .filter(n -> {
                             int p = (int) n.getProperties().getOrDefault(TABLE_SEPARATOR, -1);
-                            return (positions.get(tableIndex) <= p && p < positions.get(tableIndex + 1));
+                            return layer.start <= p && p < layer.end;
                         })
-                        .collect(Collectors.toList()), background, pd, true, true);
+                        .collect(Collectors.toCollection(ArrayList::new));
+                if (layer.start == layer.end) {
+                    // Give a final empty cell a hit target without changing the document.
+                    cellFragments.add(new Text(TextBuffer.ZERO_WIDTH_TEXT));
+                }
+                layer.setContent(cellFragments, background, pd, true, true);
                 // Use available width per column instead of fixed 100px
                 double cellWidth = richTextAreaSkin.textFlowPrefWidthProperty.get() / c;
                 layer.updatePrefWidth(cellWidth);
@@ -515,6 +531,32 @@ class ParagraphTile extends HBox {
         return layers.stream().anyMatch(Layer::hasCaret);
     }
 
+    /** Use only existing text geometry. A recycled or unlaid-out cell cannot prove visibility. */
+    Bounds rangeBoundsInScene(int start, int end) {
+        if (paragraph == null || start < rangeStart || end > rangeEnd) return null;
+        for (Layer layer : layers) {
+            if (start < layer.start || end > layer.end || layer.textFlow.isNeedsLayout()) continue;
+            Selection selection = viewModel.getSelection();
+            if (selection != null && selection.getStart() == start && selection.getEnd() == end) {
+                // Commit only this tile's pending highlight. The rest of the formatting
+                // transaction can still coalesce its updates as before.
+                if (selectionPending) {
+                    selectionPending = false;
+                    updateSelection(selection);
+                }
+                return layer.selectionBoundsInScene();
+            }
+            PathElement[] elements = layer.textFlow.getRangeShape(start - layer.start, end - layer.start, false);
+            if (elements.length == 0) return null;
+            // The default Path stroke extends one pixel beyond the text, even when transparent.
+            Path geometry = new Path(elements);
+            geometry.setStroke(null);
+            geometry.setFill(javafx.scene.paint.Color.BLACK);
+            return layer.textFlow.localToScene(geometry.getLayoutBounds());
+        }
+        return null;
+    }
+
     Bounds getCaretBounds(Node target, int caretPosition) {
         return layers.stream()
                 .map(layer -> layer.getCaretBounds(target, caretPosition))
@@ -528,10 +570,12 @@ class ParagraphTile extends HBox {
     }
 
     int getNextRowPosition(double x, boolean down) {
-        return layers.stream()
-                .findFirst()
-                .map(l -> l.getNextRowPosition(x, down))
-                .orElse(0);
+        for (Layer layer : layers) {
+            if (!layer.isTableCell || layer.ownsCaret(viewModel.getCaretPosition())) {
+                return layer.getNextRowPosition(x, down);
+            }
+        }
+        return 0;
     }
 
     int getNextTableCellPosition(boolean down) {
@@ -547,10 +591,10 @@ class ParagraphTile extends HBox {
                 int cellWithCaret = j + i * c;
                 if (layers.get(cellWithCaret).hasCaret()) {
                     int p = viewModel.getCaretPosition();
-                    if ((down && p < layers.get(cellWithCaret).end - 1 && i == r - 1) ||
+                    if ((down && i == r - 1 && p < layers.get(cellWithCaret).getCaretLimit() - 1) ||
                             (!down && p > layers.get(cellWithCaret).start && i == 0)) {
                         // up & first row, or down & last row, move to start or to end before leaving the table
-                        return down ? Math.max(0, layers.get(cellWithCaret).end - 1) : layers.get(cellWithCaret).start;
+                        return down ? layers.get(cellWithCaret).getCaretLimit() - 1 : layers.get(cellWithCaret).start;
                     }
                     nextCell = j + (i + (down ? 1 : -1)) * c;
                     break;
@@ -754,7 +798,7 @@ class ParagraphTile extends HBox {
                 if (insertionIndex >= 0 || viewModel.isEmptyParagraph(paragraph)) {
                     // An empty final flow can report no character hit. Its paragraph
                     // still has a valid caret position at the start.
-                    int globalInsertionIndex = Math.max(start, Math.min(start + insertionIndex, getParagraphLimit() - 1));
+                    int globalInsertionIndex = insertionPosition(insertionIndex);
                     if (!(e.isControlDown() || e.isAltDown() || e.isShiftDown() || e.isMetaDown() || e.isShortcutDown())) {
                         if (e.getClickCount() != 3 && viewModel.isEmptyParagraph(paragraph)) {
                             // Word/LibreOffice: a click on an empty line always places the
@@ -800,7 +844,7 @@ class ParagraphTile extends HBox {
             Point2D localEvent = screenToLocal(e.getScreenX(), e.getScreenY());
             HitInfo hitInfo = textFlow.hitTest(new Point2D(localEvent.getX() - textFlowLayoutX, localEvent.getY() - textFlowLayoutY));
             if (hitInfo.getInsertionIndex() >= 0) {
-                int dragEnd = start + hitInfo.getInsertionIndex();
+                int dragEnd = isTableCell ? insertionPosition(hitInfo.getInsertionIndex()) : start + hitInfo.getInsertionIndex();
                 viewModel.setSelection(new Selection(richTextAreaSkin.mouseDragStart, dragEnd));
                 viewModel.setCaretPosition(dragEnd);
             }
@@ -838,14 +882,19 @@ class ParagraphTile extends HBox {
             @SuppressWarnings("deprecation")
             HitInfo hitInfo = textFlow.hitTest(new Point2D(xPos, nextRowPos));
             int insertionIndex = hitInfo.getInsertionIndex();
+            if (isTableCell) {
+                // Home and End move within the active cell. Vertical table
+                // navigation is handled by getNextTableCellPosition.
+                return insertionPosition(insertionIndex);
+            }
             // The caret glyph is a few pixels taller than the text flow. When moving
             // down from the last visual row of a paragraph, the projected hit point
             // lands just below the flow and hitTest can report an index one position
             // past the paragraph's own text (e.g. past the trailing zero-width
             // linefeed of an empty line). Clamp that overshoot to the paragraph end
             // so the caret stays on the intended line instead of skipping ahead.
-            if (down && insertionIndex > getParagraphLimit() - start) {
-                insertionIndex = getParagraphLimit() - start;
+            if (down && insertionIndex > getCaretLimit() - start) {
+                insertionIndex = getCaretLimit() - start;
             }
             return start + insertionIndex;
         }
@@ -859,7 +908,7 @@ class ParagraphTile extends HBox {
         }
 
         Bounds getCaretBounds(Node target, int caretPosition) {
-            if (caretPosition < start || caretPosition >= getParagraphLimit()) {
+            if (!ownsCaret(caretPosition)) {
                 return null;
             }
             PathElement[] caretElements = textFlow.getCaretShape(caretPosition - start, true);
@@ -872,91 +921,62 @@ class ParagraphTile extends HBox {
         }
 
         private void updateCaretPosition(int caretPosition) {
-            caretShape.getElements().clear();
-            if ((!control.isFocused() && richTextAreaSkin.dragAndDropStart == -1) ||
-                    paragraph == null || caretPosition < start || getParagraphLimit() <= caretPosition) {
-                caretTimeline.stop();
+            if (paragraph == null || !ownsCaret(caretPosition) || !control.isEditable()
+                    || (!control.isFocused() && richTextAreaSkin.dragAndDropStart == -1)) {
+                // Inactive cells normally have nothing to clear. Only the cell
+                // losing the caret needs to change its path and blink timer.
+                if (hasCaret()) {
+                    caretTimeline.stop();
+                    caretShape.getElements().clear();
+                }
                 return;
             }
-            if (caretPosition < 0 || !control.isEditable()) {
-                caretTimeline.stop();
-            } else {
-                if (caretShape.getParent() == null) getChildren().add(getChildren().indexOf(textFlow), caretShape);
-                // Force full layout (CSS + layout) before querying caret shape to ensure
-                // textFlow.getCaretShape() calculates positions based on current text content
-                textFlow.applyCss();
-                textFlow.layout();
-                var pathElements = textFlow.getCaretShape(caretPosition - start, true);
-                if (pathElements.length > 0) {
-                    caretShape.getElements().addAll(pathElements);
-                } else if (richTextAreaSkin.lastValidCaretPosition >= 0
-                        && richTextAreaSkin.lastValidCaretPosition != caretPosition
-                        && caretPosition >= start && caretPosition < getParagraphLimit()) {
-                    // Fallback: TextFlow konnte die Caret-Position nicht auflösen (z. B. nach Zeilenumbruch).
-                    // Wiederhole mit der zuletzt bekannten gültigen Position, damit der Cursor sichtbar bleibt.
-                    caretShape.getElements().clear();
-                    int fallbackPos = richTextAreaSkin.lastValidCaretPosition;
-                    var fallbackElements = textFlow.getCaretShape(fallbackPos - start, true);
-                    if (fallbackElements.length > 0) {
-                        caretShape.getElements().addAll(fallbackElements);
-                        if (caretShape.getLayoutBounds().getHeight() < 5) {
-                            double originX = caretShape.getElements().stream()
-                                    .filter(MoveTo.class::isInstance)
-                                    .map(MoveTo.class::cast)
-                                    .findFirst()
-                                    .map(MoveTo::getX)
-                                    .orElse(0d);
-                            double caretSize = DEFAULT_FONT_SIZE * 1.2;
-                            if (viewModel.getDecorationAtCaret() instanceof TextDecoration) {
-                                TextDecoration td = (TextDecoration) viewModel.getDecorationAtCaret();
-                                caretSize = td.getFontSize() * 1.2;
-                            }
-                            caretShape.getElements().add(new LineTo(originX, caretSize));
-                        }
-                        richTextAreaSkin.lastValidCaretPosition = caretPosition;
-                        if (getScene() != null) {
-                            caretTimeline.play();
-                        }
-                        caretShape.setLayoutX(textFlowLayoutX);
-                        caretShape.setLayoutY(textFlowLayoutY);
-                        updateCaretOrigin();
-                    }
-                }
-                    // prevent tiny caret
-                    if (caretShape.getLayoutBounds().getHeight() < 5) {
-                        double originX = caretShape.getElements().stream()
-                                .filter(MoveTo.class::isInstance)
-                                .map(MoveTo.class::cast)
-                                .findFirst()
-                                .map(MoveTo::getX)
-                                .orElse(0d);
-                        // Default caret size for font size 14 is 18.49
-                        double caretSize = DEFAULT_FONT_SIZE * 1.2;
-                        if (viewModel.getDecorationAtCaret() instanceof TextDecoration) {
-                            TextDecoration td = (TextDecoration) viewModel.getDecorationAtCaret();
-                            caretSize = td.getFontSize() * 1.2;
-                        }
-                        caretShape.getElements().add(new LineTo(originX, caretSize));
-                    }
-                    richTextAreaSkin.lastValidCaretPosition = caretPosition;
-                    if (getScene() != null) {
-                        caretTimeline.play();
-                    }
-                    caretShape.setLayoutX(textFlowLayoutX);
-                    caretShape.setLayoutY(textFlowLayoutY);
-                    // Only update caret origin for the layer that actually has the caret
-                    updateCaretOrigin();
+
+            if (caretShape.getParent() == null) getChildren().add(getChildren().indexOf(textFlow), caretShape);
+            // Resolve the shape against the current content, including after a wrap.
+            textFlow.applyCss();
+            textFlow.layout();
+            var pathElements = textFlow.getCaretShape(caretPosition - start, true);
+            int fallback = richTextAreaSkin.lastValidCaretPosition;
+            if (pathElements.length == 0 && fallback != caretPosition && ownsCaret(fallback)) {
+                pathElements = textFlow.getCaretShape(fallback - start, true);
             }
+            caretShape.getElements().setAll(pathElements);
+            if (caretShape.getLayoutBounds().getHeight() < 5) {
+                double originX = caretShape.getElements().stream()
+                        .filter(MoveTo.class::isInstance)
+                        .map(MoveTo.class::cast)
+                        .findFirst()
+                        .map(MoveTo::getX)
+                        .orElse(0d);
+                double fontSize = viewModel.getDecorationAtCaret() instanceof TextDecoration td
+                        ? td.getFontSize() : DEFAULT_FONT_SIZE;
+                caretShape.getElements().add(new LineTo(originX, fontSize * 1.2));
+            }
+            richTextAreaSkin.lastValidCaretPosition = caretPosition;
+            if (getScene() != null) {
+                caretTimeline.play();
+            }
+            caretShape.setLayoutX(textFlowLayoutX);
+            caretShape.setLayoutY(textFlowLayoutY);
+            updateCaretOrigin();
         }
 
-        private int getParagraphLimit() {
-            int limit = rangeEnd;
-            if (paragraph.equals(richTextAreaSkin.getLastParagraph()) && rangeEnd == paragraph.getEnd()) {
-                // at the end of the last paragraph there is no linefeed, so we need
-                // an extra position for the caret
-                limit += 1;
-            }
-            return limit;
+        // Each cell owns [start, end). Its last insertion position is before the
+        // invisible separator, even when TextFlow reports a hit just past it.
+        // Only the layer at the document end has no trailing delimiter.
+        private int getCaretLimit() {
+            boolean documentEnd = end == paragraph.getEnd() && (!isTableCell || this == layers.getLast())
+                    && paragraph.equals(richTextAreaSkin.getLastParagraph());
+            return documentEnd ? end + 1 : end;
+        }
+
+        private boolean ownsCaret(int position) {
+            return position >= start && position < getCaretLimit();
+        }
+
+        private int insertionPosition(int localIndex) {
+            return Math.max(start, Math.min(start + localIndex, getCaretLimit() - 1));
         }
 
         private void setCaretVisibility(boolean on) {
@@ -965,6 +985,40 @@ class ParagraphTile extends HBox {
                 // Otherwise text appears to be jumping
                 caretShape.setOpacity(on ? 1 : 0);
             }
+        }
+
+        /** The text range consists of rectangular contours. Exclude the CSS stroke. */
+        private Bounds selectionBoundsInScene() {
+            if (selectionShape.getParent() == null) return null;
+            double left = Double.POSITIVE_INFINITY;
+            double top = Double.POSITIVE_INFINITY;
+            double right = Double.NEGATIVE_INFINITY;
+            double bottom = Double.NEGATIVE_INFINITY;
+            var elements = selectionShape.getElements();
+            for (int i = 0; i < elements.size(); i++) {
+                PathElement element = elements.get(i);
+                double x;
+                double y;
+                if (element instanceof MoveTo move) {
+                    x = move.getX();
+                    y = move.getY();
+                } else if (element instanceof LineTo line) {
+                    x = line.getX();
+                    y = line.getY();
+                } else if (element instanceof javafx.scene.shape.ClosePath) {
+                    continue;
+                } else {
+                    return null;
+                }
+                if (!element.isAbsolute()) return null;
+                left = Math.min(left, x);
+                top = Math.min(top, y);
+                right = Math.max(right, x);
+                bottom = Math.max(bottom, y);
+            }
+            if (!(left < right && top < bottom)) return null;
+            return selectionShape.localToScene(new javafx.geometry.BoundingBox(
+                    left, top, right - left, bottom - top));
         }
 
         @SuppressWarnings("deprecation")

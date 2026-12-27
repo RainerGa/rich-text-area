@@ -1,4 +1,4 @@
-# Fork extension API / Erweiterungs-API (3.8-RG)
+# Fork extension API / Erweiterungs-API (3.9-RG)
 
 ## English
 
@@ -20,6 +20,13 @@ not serialize or create undo entries. Host factories must return suitable nodes.
 filters by intersection. Remove only your filter by passing `null`. Revealing a
 caret target removes filters that hide that target. Other filters remain active.
 
+`RichTextAreaSkin.revealRangeIfNeeded(start, end)` takes a half-open range
+in internal editor positions on the FX thread. It preserves focus, selection
+and caret. A fully visible match keeps its position. If the geometry is not
+available, the skin uses paragraph navigation. A range spanning multiple
+paragraphs targets the paragraph containing the last selected unit. Invalid
+or empty ranges are ignored.
+
 `pasteTransformProperty()` optionally transforms pasted/dropped text through a
 `CompletionStage<String>`. Completion is applied on the FX thread only if the
 original buffer, revision, caret and selection still match and editing is allowed.
@@ -37,6 +44,10 @@ Persisting new attributes requires a host format that explicitly retains them.
 
 `TableDecoration` accepts positive finite relative column widths, one per column,
 or an empty array for equal widths. Width arrays are copied on input/output.
+Each cell owns the insertion position before its separator. Clicking or dragging
+past the text stays in that cell. A table at the end of the document also
+supports an empty last cell without an extra newline.
+
 `Fields.PluginField` stores literal identifiers, configuration and cached text;
 it does not execute extensions. `Fields.snapshotStored` copies built-in field
 configuration and rejects unknown subclasses before calling their methods.
@@ -65,6 +76,13 @@ Filter per Schnittmenge. Mit `null` nur den eigenen Filter entfernen. Beim
 Freilegen eines Cursorziels werden die Filter entfernt, die dieses Ziel verbergen;
 andere Filter bleiben aktiv.
 
+`RichTextAreaSkin.revealRangeIfNeeded(start, end)` erwartet auf dem FX-Thread
+einen halboffenen Bereich in internen Editorpositionen. Fokus, Auswahl und
+Cursor bleiben erhalten. Ein vollständig sichtbarer Treffer bleibt an seiner
+Position. Bei fehlender Geometrie verwendet der Skin die Absatznavigation.
+Bei mehreren Absätzen ist der Absatz mit der letzten ausgewählten Einheit
+das Ziel. Ungültige und leere Bereiche werden ignoriert.
+
 `pasteTransformProperty()` transformiert optional eingefügten/abgelegten Text über
 `CompletionStage<String>`. Ergebnisse werden auf dem FX-Thread nur übernommen,
 wenn Puffer, Revision, Cursor und Auswahl noch übereinstimmen und Bearbeitung
@@ -84,7 +102,12 @@ Hostanwendung ausdrücklich unterstützt werden.
 
 `TableDecoration` akzeptiert positive endliche relative Spaltenbreiten, eine je
 Spalte, oder ein leeres Array für gleiche Breiten. Eingabe-/Ausgabearrays werden
-kopiert. `Fields.PluginField` speichert literale Kennungen, Konfiguration und
+kopiert. Die Einfügeposition vor dem Zelltrenner gehört zur jeweiligen Zelle.
+Klicken und Ziehen hinter das letzte Zeichen bleiben in dieser Zelle. Am
+Dokumentende kann die letzte Zelle auch ohne abschließenden Zeilenumbruch
+leer sein.
+
+`Fields.PluginField` speichert literale Kennungen, Konfiguration und
 gecachten Text, führt aber keine Erweiterungen aus. `Fields.snapshotStored`
 kopiert die gespeicherte Konfiguration eingebauter Felder und lehnt unbekannte
 Unterklassen vor Methodenaufrufen ab. Für Feldauswertung und Stilvererbung gelten

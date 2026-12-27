@@ -1054,16 +1054,43 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     /** Reveals a search/navigation target without changing caret, selection, or document. */
     public void revealParagraph(int internalPosition) {
-        Paragraph target = null;
-        for (Paragraph paragraph : paragraphs) {
-            if (paragraph.getStart() > internalPosition) break;
-            target = paragraph;
-        }
-        if (target != null && !paragraphListView.getItems().contains(target)) {
-            int start = target.getStart();
-            visibilitySources.values().removeIf(test -> !test.test(start));
-            setParagraphVisibility("reveal", null);
-        }
+        revealIndex(internalPosition);
+    }
+
+    private int revealIndex(int position) {
+        int index = viewModel.getParagraphIndexAt(position);
+        if (index < 0 || visibleParagraphs == null) return index;
+        int visibleIndex = visibleParagraphs.getViewIndex(index);
+        if (visibleIndex >= 0) return visibleIndex;
+        int start = paragraphs.get(index).getStart();
+        visibilitySources.values().removeIf(test -> !test.test(start));
+        setParagraphVisibility("reveal", null);
+        return visibleParagraphs == null ? index : visibleParagraphs.getViewIndex(index);
+    }
+
+    /**
+     * Reveals a half-open range in internal editor coordinates without changing
+     * focus, selection or caret. A fully visible match keeps its screen position.
+     * For a multi-paragraph match the final paragraph remains the navigation target.
+     * Call on the JavaFX application thread.
+     */
+    public void revealRangeIfNeeded(int start, int end) {
+        if (start < 0 || start >= end || end > viewModel.getTextBuffer().getTextLength()) return;
+        int index = revealIndex(end - 1);
+        if (index < 0) return;
+        Paragraph target = paragraphListView.getItems().get(index);
+        if (start >= target.getStart() && !pageViewMode && isRangeVisible(index, target, start, end)) return;
+        paragraphListView.scrollTo(index);
+    }
+
+    private boolean isRangeVisible(int index, Paragraph target, int start, int end) {
+        ListCell<Paragraph> cell = paragraphListView.virtualFlow.getVisibleCell(index);
+        if (cell == null || cell.getItem() != target || !cell.isVisible()
+                || !(cell.getGraphic() instanceof ParagraphTile tile)) return false;
+        Region viewport = paragraphListView.getContainer();
+        if (viewport == null || viewport.getScene() == null || tile.getScene() != viewport.getScene()) return false;
+        Bounds bounds = tile.rangeBoundsInScene(start, end);
+        return bounds != null && !bounds.isEmpty() && viewport.localToScene(viewport.getLayoutBounds()).contains(bounds);
     }
 
     /** Display-only writing modes; never alters text or decorations. */

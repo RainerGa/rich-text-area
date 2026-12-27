@@ -98,3 +98,109 @@ Pro kurzer Messreihe wurde eine JVM gestartet. Sie bearbeitete nacheinander 200,
 Bei 10.000 Absätzen lagen die Wiederholungen in derselben JVM bei 26,45 / 5,96 / 7,24 ms P95, bei 1.000 Absätzen bei 11,06 / 8,10 / 6,69 ms. In der Aufwärmreihe mit 200 Absätzen wurden 17,42 / 17,19 / 13,72 ms gemessen. In den letzten beiden JVMs betrug die CPU-Zeit auf dem FX-Thread für die erste Reihe mit 10.000 Absätzen 5,95 bzw. 8,08 ms P95.
 
 Die Allokationen lagen in allen Reihen unter 256 KiB P95. Die 16 ms P95 sind unter Linux erreichbar. Die Streuung der verstrichenen Zeit zeigt, dass einzelne Läufe die Grenze überschreiten. Die Messung endet nach dem synchronen Layout. Bildschirmdarstellung, Prozess-RSS, mehrstündige Sitzungen und andere Plattformen erfordern eigene Messungen.
+
+### Positionsindex bei lokalen Änderungen
+
+Der Index hält interne und exportierte Endpositionen parallel. Nach einem
+Ersetzen werden nur die neuen Teile aufgelöst. Die Einträge des verbleibenden
+Suffixes werden verschoben und um beide Längendifferenzen korrigiert.
+Das Anpassen langer Suffixe bleibt linear. Dekorationsänderungen können
+weiterhin einen vollständigen Neuaufbau auslösen.
+
+`scripts/performance/BufferProbe.java` zusammen mit `perf.Probe` aus dem
+Benchmark-Verzeichnis des Editors kompilieren. Mit
+`benchmark-components.py` die Fälle `perf.BufferProbe:1000`,
+`perf.BufferProbe:10000` und `perf.BufferProbe:50000` ausführen.
+Die Messung umfasst Einfügen, Zeichenabfrage und Undo. Sie prüft
+Textlänge, das Zeichen und nach der Messreihe den gesamten Originaltext.
+`PieceTableTests` prüft zusätzlich reproduzierbare Bearbeitungsfolgen,
+Undo/Redo und die Positionen von Emoji.
+
+| Fragmente | CPU-Zeit am Anfang, vorher → nachher | Mitte | Ende |
+| ---: | ---: | ---: | ---: |
+| 1.000 | 168 → 77 µs | 131 → 46 µs | 124 → 37 µs |
+| 10.000 | 1.041 → 196 µs | 996 → 47 µs | 979 → 35 µs |
+| 50.000 | 5.505 → 264 µs | 5.341 → 76 µs | 5.282 → 31 µs |
+
+Linux, JDK 25.0.5.1, zwei JVM-sichtbare Prozessoren, 64 bis 768 MiB Heap.
+Ausgangsbasis war der Quellstand von `a18d5fd`. Angegeben sind die Mediane
+der fünf JVM-Mediane aus je 100 Schritten nach 30 Aufwärmschritten. Bei
+10.000 Fragmenten sank die mediane Allokation pro Vorgang von etwa 163.300
+auf 3.220 Bytes. Die Messung betrifft den Textpuffer ohne JavaFX-Layout.
+
+### Direkter Textexport aus fragmentierten Dokumenten
+
+Der Export hängt die benötigten Bereiche unmittelbar an den Ergebnispuffer
+an. Für Textteile entfallen temporäre Teilstrings. Emoji und andere atomare
+Einheiten behalten ihre exportierte Darstellung. `ExportProbe` prüft Text
+und die vollständige Liste der Formatierungsbereiche in jedem Messschritt.
+
+| Fragmente / Formatierungen | Median CPU µs vorher → nachher | Median Allokation Byte vorher → nachher |
+| --- | ---: | ---: |
+| 1.000 / gleich | 117 → 108 | 107.112 → 28.104 |
+| 1.000 / abwechselnd | 98 → 66 | 107.112 → 28.104 |
+| 10.000 / gleich | 924 → 648 | 995.208 → 280.104 |
+| 10.000 / abwechselnd | 961 → 767 | 995.208 → 280.104 |
+
+Linux, JDK 25.0.5.1, fünf abwechselnde JVM-Paare pro Größe, je 30
+Aufwärmschritte und 100 Messungen. Als Ausgangspunkt diente der bereits
+optimierte Positionsindex vor der Änderung des Textexports. Der Rückgang der
+Allokation um 72 bis 74 Prozent ist in allen vier Szenarien reproduzierbar.
+Bei 1.000 abwechselnd und 10.000 gleich formatierten Fragmenten ist auch der
+CPU-Gewinn statistisch abgesichert. Die übrigen Zeitmessungen streuen.
+
+Eine erneute fünfmalige Paarmessung am 23. Dezember verglich den finalen
+Quellstand mit dem lokal vorhandenen 3.8-RG-Artefakt. Bei 10.000 Fragmenten
+betrug die CPU-Zeit für Einfügen, Zeichenabfrage und Undo am Anfang, in der
+Mitte und am Ende 1.027 → 200, 990 → 44 und 972 → 32 µs. Bei 50.000
+Fragmenten betrugen die drei Gewinne 5.667 → 245, 5.607 → 69 und
+5.426 → 30 µs. Die Allokation pro Operation sank bei 50.000 Fragmenten
+von etwa 803.248 auf 3.168 Byte. Alle aufgeführten Gewinne sind anhand
+der Paarintervalle abgesichert.
+
+### Formatieren und Rückgängigmachen in fragmentierten Dokumenten
+
+Der Positionsindex wird bei Zeichen- und Absatzformatierungen inkrementell
+aktualisiert. Zusammenhängende Formatierungsbereiche werden direkt ersetzt.
+Die Schreibweise veränderlicher atomarer Einheiten kann sich extern ändern;
+deren Exportpositionen werden wie zuvor neu ermittelt. `FormatProbe` prüft
+die Formatierung und die vollständige Rückgängigmachung anhand der
+ursprünglichen Dekorationsliste.
+
+| Fragmente / Vorgang | Median CPU µs vorher → nachher | p95 Allokation Byte vorher → nachher |
+| --- | ---: | ---: |
+| 10.000, Zeichen am Anfang | 652 → 43 | 81.128 → 1.144 |
+| 10.000, Zeichen in der Mitte | 641 → 24 | 81.128 → 1.144 |
+| 10.000, Zeichen am Ende | 628 → 9 | 81.128 → 1.144 |
+| 50.000, Zeichen am Anfang | 3.525 → 98 | 401.128 → 1.144 |
+| 50.000, Zeichen in der Mitte | 3.528 → 47 | 401.128 → 1.144 |
+| 50.000, Zeichen am Ende | 3.446 → 7 | 401.128 → 1.144 |
+| 50.000, 1.000 Fragmente | 33.291 → 306 | 621.672 → 221.704 |
+
+Fünf abwechselnde JVM-Paare pro Größe, pro Vorgang 30 Aufwärmschritte und
+100 Messungen. Alle Zeichen- und Absatzformatierungen am Anfang, in der
+Mitte und am Ende sowie die Bereichsformatierungen verbesserten sich
+belastbar bei CPU-Zeit, verstrichener Zeit und Allokation. 149 Textpuffer-
+und 173 Editor-Tests bestanden. Die CPU-Zeiten umfassen Formatierung und
+Undo ohne JavaFX-Layout.
+
+### Export mit Emoji
+
+Ein Emoji-Fragment hält den zuletzt berechneten UTF-16-Text zusammen mit
+seiner Unicode-Schreibweise. Änderungen an der Schreibweise führen zu einer
+Neuberechnung. Eigene Emoji-Implementierungen werden bei jedem Zugriff
+aufgerufen. Der Komponentenvergleich mit `MixedExportProbe` enthält alle
+20 Fragmente ein Emoji und prüft die vollständige Dekorationsliste.
+
+| Fragmente / Formatierung | Median CPU vorher → nachher | p95 Allokation in Byte vorher → nachher |
+| --- | ---: | ---: |
+| 500, einheitlich | 2,13 → 0,99 ms | 2.882.704 → 17.704 |
+| 500, abwechselnd | 2,35 → 1,03 ms | 2.889.384 → 24.384 |
+| 2.000, einheitlich | 34,15 → 12,96 ms | 44.530.504 → 70.504 |
+| 2.000, abwechselnd | 32,59 → 20,50 ms | 44.563.992 → 103.992 |
+
+Linux, fünf JVM-Paare pro Größe, 30 Aufwärmschritte und 100 Messungen.
+Alle aufgeführten Ergebnisse sind anhand der Paarintervalle abgesichert.
+Die Messung betrifft wiederholte Exporte nach dem ersten Aufbau des Puffers.
+Beim p95 der verstrichenen Zeit für 2.000 abwechselnd formatierte Fragmente
+bleibt das Ergebnis offen.

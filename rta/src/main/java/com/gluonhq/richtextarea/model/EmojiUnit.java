@@ -35,6 +35,8 @@ import com.gluonhq.emoji.Emoji;
 public class EmojiUnit implements Unit {
 
     private final Emoji emoji;
+    private record CachedText(String unified, String text) {}
+    private volatile CachedText cachedText;
 
     public EmojiUnit(Emoji emoji) {
         this.emoji = emoji;
@@ -42,7 +44,14 @@ public class EmojiUnit implements Unit {
 
     @Override
     public String getText() {
-        return emoji.character();
+        // Custom emoji implementations may derive their text from other state.
+        if (emoji.getClass() != Emoji.class) return emoji.character();
+        String unified = emoji.getUnified();
+        CachedText cached = cachedText;
+        if (cached != null && cached.unified().equals(unified)) return cached.text();
+        String text = emoji.character();
+        cachedText = new CachedText(unified, text);
+        return text;
     }
 
     @Override

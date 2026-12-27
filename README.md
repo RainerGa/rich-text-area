@@ -1,12 +1,12 @@
 This is the RainerGa fork of Gluon's RichTextArea.
 
-## Fork release 3.8-RG
+## Fork release 3.9-RG
 
-[Download release 3.8-RG](https://github.com/RainerGa/rich-text-area/releases/tag/3.8-RG).
+[Download release 3.9-RG](https://github.com/RainerGa/rich-text-area/releases/tag/3.9-RG).
 The bundle includes the required offline Noto emoji dependency, Maven POMs,
 sources, Javadoc and original notices. This fork version is distributed through
 GitHub Releases. See [build and installation instructions](RELEASING.md) and
-[release notes](releases/3.8-RG.md). Requires JDK 25 and JavaFX 25.0.4.
+[release notes](releases/3.9-RG.md). Requires JDK 25 and JavaFX 25.0.4.
 
 
 [![Gluon](.github/assets/gluon_logo.svg)](https://gluonhq.com)
@@ -52,7 +52,7 @@ To use the RichTextArea control in your project add the following dependency:
 <dependency>
     <groupId>com.gluonhq</groupId>
     <artifactId>rich-text-area</artifactId>
-    <version>3.8-RG</version>
+    <version>3.9-RG</version>
 </dependency>
  ```
 

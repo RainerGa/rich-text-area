@@ -86,6 +86,11 @@ public final class Piece {
         return from == to ? "" : buffer().internalSlice(start + from, start + to);
     }
 
+    void appendInternalText(StringBuilder target, int from, int to) {
+        if (from > to) throw new StringIndexOutOfBoundsException("Reversed text range");
+        if (from != to) buffer().appendInternalText(target, start + from, start + to);
+    }
+
     char internalCharAt(int offset) {
         return buffer().internalCharAt(start + offset);
     }
