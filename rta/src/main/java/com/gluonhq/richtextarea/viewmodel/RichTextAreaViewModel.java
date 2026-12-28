@@ -40,6 +40,7 @@ import com.gluonhq.richtextarea.model.TextDecoration;
 import com.gluonhq.richtextarea.model.Unit;
 import com.gluonhq.richtextarea.model.UnitBuffer;
 import com.gluonhq.richtextarea.undo.CommandManager;
+import com.gluonhq.richtextarea.viewmodel.ReplaceAndDecorateTableCmd.Edit;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.IntegerProperty;
@@ -59,6 +60,7 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 
 import java.text.BreakIterator;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -480,9 +482,14 @@ public class RichTextAreaViewModel {
     private boolean removeSelection() {
         if (hasSelection()) {
             Selection selection = getSelection();
-            getTextBuffer().delete(selection.getStart(), selection.getLength() );
+            // The character preceding a selected cell is a structural separator
+            // and may have the style of a different cell.
+            Decoration style = inTable(selection.getStart())
+                    ? getTextBuffer().getDecorationAtCaret(selection.getStart() + 1) : null;
+            getTextBuffer().delete(selection.getStart(), selection.getLength());
             clearSelection();
             setCaretPosition(selection.getStart());
+            if (style instanceof TextDecoration) setDecorationAtCaret(style);
             return true;
         }
         return false;
@@ -501,7 +508,7 @@ public class RichTextAreaViewModel {
             }
             content.putString(text.replaceAll(TextBuffer.ZERO_WIDTH_NO_BREAK_SPACE_TEXT, ""));
             if (cutText) {
-                commandManager.execute(new RemoveTextCmd(0));
+                removeText(0, Remove.LETTER);
             }
             Clipboard.getSystemClipboard().setContent(content);
         }
@@ -526,7 +533,7 @@ public class RichTextAreaViewModel {
     private java.util.function.Supplier<java.util.function.Function<String,java.util.concurrent.CompletionStage<String>>> pasteTransform;
     public void setPasteTransform(java.util.function.Supplier<java.util.function.Function<String,java.util.concurrent.CompletionStage<String>>> transform) { pasteTransform = transform; }
     /** Applies a mediated textual paste/drop only while the original editor context remains current. */
-    public void pasteText(String text) { mediatePaste(text, () -> insertPastedText(text)); }
+    public void pasteText(String text) { mediatePaste(text, () -> editText(null, text)); }
     /** Mediates native rich paste and image drops as well as plain text, preserving rich data when unchanged. */
     public void mediatePaste(String text, Runnable unchanged) {
         var transform = pasteTransform == null ? null : pasteTransform.get();
@@ -535,17 +542,95 @@ public class RichTextAreaViewModel {
         try { transform.apply(text).whenComplete((value, failure) -> Platform.runLater(() -> {
             if (failure != null || value == null || !isEditable() || getTextBuffer() != buffer || buffer.getRevision() != version
                     || getCaretPosition() != caret || !Objects.equals(selected, getSelection())) return;
-            if (value.equals(text)) unchanged.run(); else insertPastedText(value);
+            if (value.equals(text)) unchanged.run(); else editText(null, value);
         })); } catch (RuntimeException rejected) { /* A host veto leaves clipboard and document unchanged. */ }
     }
-    private void insertPastedText(String text) {
-        if (getSelection().isDefined()) commandManager.execute(new ReplaceCmd(text));
-        else commandManager.execute(new InsertCmd(text));
+    private boolean inTable(int position) {
+        int index = getParagraphIndexAt(position);
+        return index >= 0 && paragraphList.get(index).getDecoration().hasTableDecoration();
     }
+
+    private static String cellText(String text) {
+        return text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+                .replace(TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR, ' ');
+    }
+
+    void editText(Selection range, String text) {
+        if (!isEditable()) return;
+        Selection target = range == null ? getSelection() : range;
+        int position = target.isDefined() ? target.getStart() : getCaretPosition();
+        String content = inTable(position) ? cellText(text) : text;
+        if (target.isDefined() && editAcrossCells(target, content)) return;
+        if (target.isDefined()) {
+            if (range != null) commandManager.execute(new SelectAndReplaceCmd(target, content));
+            else if (content.isEmpty()) commandManager.execute(new RemoveTextCmd(0));
+            else commandManager.execute(new ReplaceCmd(content));
+        } else if (!content.isEmpty()) {
+            commandManager.execute(new InsertCmd(content));
+        }
+    }
+
+    void pasteDocument(Document document) {
+        String text = document.getText();
+        if (text.isEmpty()) return;
+        int position = hasSelection() ? getSelection().getStart() : getCaretPosition();
+        if (inTable(position) && !cellText(text).equals(text)) {
+            editText(null, text);
+        } else if (!editAcrossCells(getSelection(), text)) {
+            commandManager.execute(new PasteDocumentCmd(document));
+        }
+    }
+
+    // A linear text selection can include structural characters that are not
+    // editable cell contents. Split only such selections, using internal offsets
+    // even when an emoji occupies multiple characters in the exported text.
+    private boolean editAcrossCells(Selection range, String replacement) {
+        if (!range.isDefined()) return false;
+        int start = range.getStart();
+        int end = range.getEnd();
+        int first = getParagraphIndexAt(start);
+        int last = getParagraphIndexAt(end - 1);
+        if (first < 0 || last < first) return false;
+        if (first == last && !inTable(start) && !inTable(end)) {
+            return false;
+        }
+        // Keep ordinary whole-document replacement, including complete tables.
+        if (first != last && start == 0 && end == getTextLength()) return false;
+        List<Edit> edits = new ArrayList<>();
+        int run = start;
+        for (int i = first; i <= last; i++) {
+            Paragraph p = paragraphList.get(i);
+            int from = Math.max(start, p.getStart());
+            int to = Math.min(end, p.getEnd());
+            if (p.getDecoration().hasTableDecoration()) {
+                StringBuilder units = new StringBuilder(to - from);
+                walkFragments((unit, style) -> units.append(unit.getInternalText()), from, to);
+                for (int j = 0; j < units.length(); j++) {
+                    char c = units.charAt(j);
+                    if (c == TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR || c == '\n') {
+                        if (run < from + j) edits.add(Edit.delete(run, from + j));
+                        run = from + j + 1;
+                    }
+                }
+            } else if (to == p.getEnd() && inTable(to)) {
+                if (run < to - 1) edits.add(Edit.delete(run, to - 1));
+                run = to;
+            }
+        }
+        if (run == start) return false;
+        if (run < end) edits.add(Edit.delete(run, end));
+        if (!replacement.isEmpty()) edits.addFirst(Edit.insert(start, replacement));
+        if (!edits.isEmpty()) {
+            int caret = start + UnitBuffer.convertTextToUnits(replacement).length();
+            commandManager.execute(new ReplaceAndDecorateTableCmd(edits, caret, null));
+        }
+        return true;
+    }
+
     void clipboardPaste() {
         if (clipboardHasDocument()) {
             var document = (Document) Clipboard.getSystemClipboard().getContent(RTA_DATA_FORMAT);
-            mediatePaste(document.getText(), () -> commandManager.execute(new PasteDocumentCmd(document)));
+            mediatePaste(document.getText(), () -> pasteDocument(document));
         } else if (clipboardHasImage()) {
             final Image image = Clipboard.getSystemClipboard().getImage();
             if (image != null) {
@@ -578,6 +663,13 @@ public class RichTextAreaViewModel {
     void moveCaret(Direction direction, boolean changeSelection, boolean wordSelection, boolean lineSelection, boolean paragraphSelection) {
         Selection prevSelection = getSelection();
         int prevCaretPosition = getCaretPosition();
+        if (prevSelection.isDefined() && inTable(prevCaretPosition) && !changeSelection &&
+                !wordSelection && !lineSelection && !paragraphSelection &&
+                (direction == Direction.BACK || direction == Direction.FORWARD)) {
+            clearSelection();
+            setCaretPosition(direction == Direction.BACK ? prevSelection.getStart() : prevSelection.getEnd());
+            return;
+        }
         switch (direction) {
             case FORWARD:
                 if (wordSelection) {
@@ -808,16 +900,47 @@ public class RichTextAreaViewModel {
         moveCaret(Direction.FORWARD, true, false, false, true);
     }
 
-    void removeWord() {
-        int wordPos = previousWordPosition();
-        int finalPos = getCaretPosition() - wordPos;
-        commandManager.execute(new RemoveTextCmd(-finalPos, finalPos));
-    }
-
-    void removeLine() {
-        int pos = getNextRowPosition.apply(0d, null);
-        int finalPos = getCaretPosition() - pos;
-        commandManager.execute(new RemoveTextCmd(-finalPos, finalPos));
+    void removeText(int offset, Remove mode) {
+        if (hasSelection()) {
+            if (!editAcrossCells(getSelection(), "")) commandManager.execute(new RemoveTextCmd(0));
+            return;
+        }
+        int caret = getCaretPosition();
+        int start = switch (mode) {
+            case LETTER -> caret + offset;
+            case WORD -> previousWordPosition();
+            case LINE -> getNextRowPosition.apply(0d, null);
+        };
+        int end = mode == Remove.LETTER ? start + 1 : caret;
+        if (start < 0 || start >= end || end > getTextLength()) return;
+        if (mode == Remove.LETTER) {
+            if (inTable(start) || inTable(end)) {
+                String unit = getTextBuffer().getText(start, end);
+                if (TextBuffer.ZERO_WIDTH_TEXT.equals(unit) || "\n".equals(unit)) return;
+            }
+        } else {
+            // A word boundary may be in the preceding cell or paragraph.
+            Paragraph p = getParagraphWithCaret().orElseThrow();
+            if (p.getDecoration().hasTableDecoration()) {
+                start = Math.max(start, p.getStart());
+                StringBuilder units = new StringBuilder();
+                walkFragments((unit, style) -> units.append(unit.getInternalText()), start, end);
+                start += units.lastIndexOf(TextBuffer.ZERO_WIDTH_TEXT) + 1;
+                if (start >= end) return;
+            } else if (start < p.getStart()) {
+                // A word search may skip multiple empty paragraphs and tables.
+                for (int i = getCaretParagraphIndex() - 1; i >= 0; i--) {
+                    Paragraph previous = paragraphList.get(i);
+                    if (previous.getEnd() <= start) break;
+                    if (previous.getDecoration().hasTableDecoration()) {
+                        start = previous.getEnd();
+                        break;
+                    }
+                }
+                if (start >= end) return;
+            }
+        }
+        commandManager.execute(new RemoveTextCmd(start - caret, end - start));
     }
 
     private int previousWordPosition() {

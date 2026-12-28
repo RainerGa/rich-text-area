@@ -187,18 +187,17 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
                     // on empty paragraphs, Enter is the same as shift+tab
                     return ACTION_CMD_FACTORY.decorate(ParagraphDecoration.builder().fromDecoration(decoration).indentationLevel(level - 1).build());
                 }
-            } else if (paragraph != null && paragraph.getStart() < paragraph.getEnd() &&
-                    decoration != null && decoration.hasTableDecoration()) {
-                int caretPosition = viewModel.getCaretPosition();
-                UnitBuffer buffer = new UnitBuffer();
-                viewModel.walkFragments((u, d) -> buffer.append(u), paragraph.getStart(), paragraph.getEnd());
-                Table table = new Table(buffer,
-                        paragraph.getStart(), decoration.getTableDecoration().getRows(), decoration.getTableDecoration().getColumns());
-                // move up/down rows
-                int nextCaretAt = table.getCaretAtNextRow(caretPosition, e.isShiftDown() ? Direction.UP : Direction.DOWN);
-                viewModel.setCaretPosition(nextCaretAt);
-                if (nextCaretAt == 0 || nextCaretAt == viewModel.getTextLength()) {
-                    // insert new line before/after the table and reset decoration
+            } else if (paragraph != null && paragraph.getDecoration().hasTableDecoration()) {
+                Table table = tableFor(paragraph);
+                int caret = viewModel.getCaretPosition();
+                boolean up = e.isShiftDown();
+                int next = table.getCaretAtNextRow(caret, up ? Direction.UP : Direction.DOWN);
+                viewModel.clearSelection();
+                viewModel.setCaretPosition(next);
+                // Only create an outside paragraph when there is none to move to.
+                if (up && table.getCurrentRow(caret) == 0 && paragraph.getStart() == 0 ||
+                        !up && table.getCurrentRow(caret) == table.getRows() - 1 &&
+                                next == paragraph.getStart() + table.getTableTextLength()) {
                     return ACTION_CMD_FACTORY.insertAndDecorate("\n", ParagraphDecoration.builder().presets().build());
                 }
                 return null;
@@ -213,12 +212,10 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             int caret = viewModel.getCaretPosition();
             Paragraph paragraph = viewModel.getParagraphWithCaret().orElse(null);
             ParagraphDecoration decoration = viewModel.getDecorationAtParagraph();
+            if (viewModel.getSelection().isDefined()) return ACTION_CMD_FACTORY.removeText(-1);
             if (decoration != null && paragraph != null) {
-                if (decoration.hasTableDecoration()) {
-                    UnitBuffer buffer = new UnitBuffer();
-                    viewModel.walkFragments((u, d) -> buffer.append(u), paragraph.getStart(), paragraph.getEnd());
-                    Table table = new Table(buffer,
-                            paragraph.getStart(), decoration.getTableDecoration().getRows(), decoration.getTableDecoration().getColumns());
+                if (paragraph.getDecoration().hasTableDecoration()) {
+                    Table table = tableFor(paragraph);
                     if (table.isCaretAtStartOfCell(caret)) {
                         // check backspace at beginning of each cell to prevent moving text from one cell to the other.
                         // and just move caret if cell was empty:
@@ -250,22 +247,6 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             return ACTION_CMD_FACTORY.removeText(-1);
         }),
         entry( new KeyCodeCombination(BACK_SPACE, SHORTCUT_DOWN, SHIFT_ANY),                 e -> {
-            int caret = viewModel.getCaretPosition();
-            Paragraph paragraph = viewModel.getParagraphWithCaret().orElse(null);
-            ParagraphDecoration decoration = viewModel.getDecorationAtParagraph();
-            if (paragraph != null && decoration != null && decoration.hasTableDecoration()) {
-                // TODO: remove cell content, else if empty move to prev cell
-                return null;
-            } else if (paragraph != null && paragraph.getStart() == caret) {
-                // if previous paragraph is a table:
-                int index = viewModel.getParagraphList().indexOf(paragraph);
-                if (index > 0) {
-                    if (viewModel.getParagraphList().get(index - 1).getDecoration().hasTableDecoration()) {
-                        // just move to last cell
-                        return ACTION_CMD_FACTORY.caretMove(Direction.BACK, false, false, false);
-                    }
-                }
-            }
             if (Tools.MAC) {
                 // CMD + BACKSPACE or CMD + SHIFT + BACKSPACE removes line in Mac
                 return ACTION_CMD_FACTORY.removeText(0, RichTextAreaViewModel.Remove.LINE);
@@ -276,22 +257,6 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         }),
         entry( new KeyCodeCombination(BACK_SPACE, ALT_DOWN),                                 e -> {
             if (Tools.MAC) {
-                int caret = viewModel.getCaretPosition();
-                Paragraph paragraph = viewModel.getParagraphWithCaret().orElse(null);
-                ParagraphDecoration decoration = viewModel.getDecorationAtParagraph();
-                if (paragraph != null && decoration != null && decoration.hasTableDecoration()) {
-                    // TODO: remove prev word from cell if any, else if empty move to prev cell, else nothing
-                    return null;
-                } else if (paragraph != null && paragraph.getStart() == caret) {
-                    // if previous paragraph is a table:
-                    int index = viewModel.getParagraphList().indexOf(paragraph);
-                    if (index > 0) {
-                        if (viewModel.getParagraphList().get(index - 1).getDecoration().hasTableDecoration()) {
-                            // just move to last cell
-                            return ACTION_CMD_FACTORY.caretMove(Direction.BACK, false, false, false);
-                        }
-                    }
-                }
                 return ACTION_CMD_FACTORY.removeText(0, RichTextAreaViewModel.Remove.WORD);
             }
             return null;
@@ -313,29 +278,31 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             if (decoration != null && decoration.getGraphicType() != ParagraphDecoration.GraphicType.NONE) {
                 int level = Math.max(decoration.getIndentationLevel() + (e.isShiftDown() ? -1 : 1), 0);
                 return ACTION_CMD_FACTORY.decorate(ParagraphDecoration.builder().fromDecoration(decoration).indentationLevel(level).build());
-            } else if (decoration != null && decoration.hasTableDecoration() &&
-                    paragraph != null && paragraph.getStart() < paragraph.getEnd()) {
-                int caretPosition = viewModel.getCaretPosition();
-                UnitBuffer buffer = new UnitBuffer();
-                viewModel.walkFragments((u, d) -> buffer.append(u), paragraph.getStart(), paragraph.getEnd());
-                Table table = new Table(buffer,
-                        paragraph.getStart(), decoration.getTableDecoration().getRows(), decoration.getTableDecoration().getColumns());
-                // select content of prev/next cell if non-empty, or move to prev/next cell
-                List<Integer> selectionAtNextCell = table.selectNextCell(caretPosition, e.isShiftDown() ? Direction.BACK : Direction.FORWARD);
-                int start = selectionAtNextCell.get(0);
+            } else if (paragraph != null && paragraph.getDecoration().hasTableDecoration()) {
+                Table table = tableFor(paragraph);
+                List<Integer> cell = table.selectNextCell(viewModel.getCaretPosition(),
+                        e.isShiftDown() ? Direction.BACK : Direction.FORWARD);
+                if (cell.size() == 1) {
+                    // Preserve the selection until the command captures its undo context.
+                    return e.isShiftDown() ? null : ACTION_CMD_FACTORY.insertTableRowBelow();
+                }
+                int start = cell.getFirst();
                 viewModel.clearSelection();
                 viewModel.setCaretPosition(start);
-                if (selectionAtNextCell.size() == 2) {
-                    int end = selectionAtNextCell.get(1);
-                    if (start < end) {
-                        // select content
-                        return ACTION_CMD_FACTORY.selectCell(new Selection(start, end));
-                    }
+                if (start < cell.getLast()) {
+                    return ACTION_CMD_FACTORY.selectCell(new Selection(start, cell.getLast()));
                 }
             }
             return null;
         })
     );
+
+    private Table tableFor(Paragraph paragraph) {
+        TableDecoration style = paragraph.getDecoration().getTableDecoration();
+        UnitBuffer buffer = new UnitBuffer();
+        viewModel.walkFragments((unit, decoration) -> buffer.append(unit), paragraph.getStart(), paragraph.getEnd());
+        return new Table(buffer, paragraph.getStart(), style.getRows(), style.getColumns());
+    }
 
     private static final Point2D DEFAULT_POINT_2D = new Point2D(-1, -1);
 
@@ -809,7 +776,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             return getSheet().getChildren().stream()
                     .filter(RichListCell.class::isInstance)
                     .map(RichListCell.class::cast)
-                    .filter(RichListCell::hasCaret)
+                    .filter(cell -> cell.getItem() != null && cell.getItem() == viewModel.getParagraphWithCaret().orElse(null))
                     .mapToInt(cell -> cell.getNextRowPosition(x, down))
                     .findFirst()
                     .orElse(-1);
@@ -819,7 +786,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             return getSheet().getChildren().stream()
                     .filter(RichListCell.class::isInstance)
                     .map(RichListCell.class::cast)
-                    .filter(RichListCell::hasCaret)
+                    .filter(cell -> cell.getItem() != null && cell.getItem() == viewModel.getParagraphWithCaret().orElse(null))
                     .mapToInt(cell -> cell.getNextTableCellPosition(down))
                     .findFirst()
                     .orElse(-1);
@@ -1283,6 +1250,8 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     // which always has the height of the row. Adding line spacing to it allows us to find a point which
     // belongs to the desired row. Then using the `hitTest` we can find the related caret position.
     private int getNextRowPosition(double x, Boolean down) {
+        ParagraphTile tile = activePageTable();
+        if (tile != null) return tile.getNextRowPosition(x, Boolean.TRUE.equals(down));
         ObservableList<Paragraph> items = paragraphListView.getItems();
         int caretPosition = viewModel.getCaretPosition();
         int nextRowPosition = Math.min(viewModel.getTextLength(),
@@ -1313,7 +1282,17 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
         return nextRowPosition;
     }
 
+    private ParagraphTile activePageTable() {
+        if (pageViewMode && getSkinnable().getParent() instanceof DocumentView view) {
+            return viewModel.getParagraphWithCaret().filter(p -> p.getDecoration().hasTableDecoration())
+                    .map(view::tableTile).orElse(null);
+        }
+        return null;
+    }
+
     private int getNextTableCellPosition(Boolean down) {
+        ParagraphTile tile = activePageTable();
+        if (tile != null) return tile.getNextTableCellPosition(Boolean.TRUE.equals(down));
         return Math.min(viewModel.getTextLength(),
                 paragraphListView.getNextTableCellPosition(down != null && down));
     }

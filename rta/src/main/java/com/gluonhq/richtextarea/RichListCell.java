@@ -58,13 +58,13 @@ import javafx.scene.text.Text;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.stream.IntStream;
 
 import static com.gluonhq.richtextarea.RichTextAreaSkin.DEFAULT_FONT_SIZE;
 import static com.gluonhq.richtextarea.model.TableDecoration.TABLE_SEPARATOR;
@@ -245,66 +245,30 @@ class RichListCell extends ListCell<Paragraph> {
             renderedStart = item.getStart(); renderedEnd = item.getEnd(); renderedDecoration = item.getDecoration(); renderedSkinTone = tone;
             var fragments = new ArrayList<Node>();
             var backgroundIndexRanges = new ArrayList<IndexRangeColor>();
-            var length = new AtomicInteger();
             var positions = new ArrayList<Integer>();
-            positions.add(item.getStart());
-            AtomicInteger tp = new AtomicInteger(item.getStart());
-            walkCellFragments(item, (unit, decoration) -> {
-                if (decoration instanceof TextDecoration && !unit.isEmpty()) {
-                    if (item.getDecoration().hasTableDecoration()) {
-                        if (unit instanceof TextUnit) {
-                            String text = unit.getText();
-                            AtomicInteger s = new AtomicInteger();
-                            IntStream.iterate(text.indexOf(TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR),
-                                            index -> index >= 0,
-                                            index -> text.indexOf(TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR, index + 1))
-                                    .boxed()
-                                    .forEach(i -> {
-                                        String tableText = text.substring(s.getAndSet(i + 1), i + 1);
-                                        final Text textNode = buildText(tableText, (TextDecoration) decoration);
-                                        textNode.getProperties().put(TABLE_SEPARATOR, tp.get());
-                                        fragments.add(textNode);
-                                        positions.add(tp.addAndGet(tableText.length()));
-                                    });
-                            if (s.get() < text.length()) {
-                                String tableText = text.substring(s.get()).replace("\n", TextBuffer.ZERO_WIDTH_TEXT);
-                                final Text textNode = buildText(tableText, (TextDecoration) decoration);
-                                textNode.getProperties().put(TABLE_SEPARATOR, tp.getAndAdd(tableText.length()));
-                                fragments.add(textNode);
-                            }
-                        } else {
-                            final Node node = buildNode(unit, (TextDecoration) decoration);
-                            node.getProperties().put(TABLE_SEPARATOR, tp.getAndIncrement());
-                            fragments.add(node);
-                            length.addAndGet(unit.length());
-                            if (unit instanceof EmojiUnit) {
-                                richTextAreaSkin.nonTextNodes.incrementAndGet();
-                            }
-                        }
-                    } else {
-                        final Node node = buildNode(unit, (TextDecoration) decoration);
-                        fragments.add(node);
-                        String background = ((TextDecoration) decoration).getBackground();
-                        Color backgroundColor = COLOR_MAP.computeIfAbsent(background, s -> parseColorOrDefault(background, Color.TRANSPARENT));
+            if (item.getDecoration().hasTableDecoration()) {
+                int objects = collectTableFragments(richTextAreaSkin, item, fragments, positions, this::buildImage);
+                richTextAreaSkin.nonTextNodes.addAndGet(objects);
+            } else {
+                var length = new AtomicInteger();
+                positions.add(item.getStart());
+                walkCellFragments(item, (unit, decoration) -> {
+                    if (decoration instanceof TextDecoration text && !unit.isEmpty()) {
+                        fragments.add(buildNode(richTextAreaSkin, unit, text));
+                        Color backgroundColor = COLOR_MAP.computeIfAbsent(text.getBackground(),
+                                s -> parseColorOrDefault(s, Color.TRANSPARENT));
                         if (!Color.TRANSPARENT.equals(backgroundColor)) {
                             backgroundIndexRanges.add(new IndexRangeColor(
                                     length.get(), length.get() + unit.length(), backgroundColor));
                         }
-                    }
-                    length.addAndGet(unit.length());
-                    if (unit instanceof EmojiUnit) {
+                        length.addAndGet(unit.length());
+                        if (unit instanceof EmojiUnit) richTextAreaSkin.nonTextNodes.incrementAndGet();
+                    } else if (decoration instanceof ImageDecoration image) {
+                        fragments.add(buildImage(image));
+                        length.incrementAndGet();
                         richTextAreaSkin.nonTextNodes.incrementAndGet();
                     }
-                } else if (decoration instanceof ImageDecoration) {
-                    fragments.add(buildImage((ImageDecoration) decoration));
-                    length.incrementAndGet();
-                    richTextAreaSkin.nonTextNodes.incrementAndGet();
-                }
-            });
-            if (item.getDecoration().hasTableDecoration()) {
-                // The last cell ends with its paragraph, even without a trailing
-                // linefeed or when the final separator is the last character.
-                positions.add(item.getEnd());
+                });
             }
             // A final empty paragraph has no model fragment (not even a linefeed).
             // Give it the same view-only glyph as other empty lines so its flow
@@ -312,7 +276,7 @@ class RichListCell extends ListCell<Paragraph> {
             if (fragments.isEmpty()) {
                 fragments.add(zeroWidthLinefeed());
             }
-            var painted = overlayFragments(fragments, item.getStart());
+            var painted = overlayFragments(richTextAreaSkin, fragments, item.getStart());
             fragments.clear(); fragments.addAll(painted);
             paragraphTile.setParagraph(item, fragments, positions, backgroundIndexRanges);
             setGraphic(paragraphTile);
@@ -326,12 +290,49 @@ class RichListCell extends ListCell<Paragraph> {
         }
     }
 
+    // Both views need one boundary per cell, independently of styling runs.
+    // Positions are internal offsets, so an emoji or embedded object counts once.
+    static int collectTableFragments(RichTextAreaSkin skin, Paragraph paragraph, List<Node> fragments,
+                                     List<Integer> positions, Function<ImageDecoration, ImageView> imageBuilder) {
+        var offset = new AtomicInteger(paragraph.getStart());
+        var objects = new AtomicInteger();
+        positions.add(paragraph.getStart());
+        skin.getViewModel().walkFragments((unit, decoration) -> {
+            int start = offset.getAndAdd(unit.length());
+            if (unit instanceof TextUnit && decoration instanceof TextDecoration style) {
+                String text = unit.getText();
+                for (int from = 0; from < text.length();) {
+                    int separator = text.indexOf(TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR, from);
+                    int to = separator < 0 ? text.length() : separator + 1;
+                    String content = text.substring(from, to).replace("\n", TextBuffer.ZERO_WIDTH_TEXT);
+                    Text node = buildText(skin, content, style);
+                    node.getProperties().put(TABLE_SEPARATOR, start + from);
+                    fragments.add(node);
+                    if (separator >= 0) positions.add(start + to);
+                    from = to;
+                }
+            } else {
+                Node node;
+                if (decoration instanceof ImageDecoration image) {
+                    node = imageBuilder.apply(image);
+                    objects.incrementAndGet();
+                } else if (decoration instanceof TextDecoration style && !unit.isEmpty()) {
+                    node = buildNode(skin, unit, style);
+                    if (unit instanceof EmojiUnit) objects.incrementAndGet();
+                } else {
+                    return;
+                }
+                node.getProperties().put(TABLE_SEPARATOR, start);
+                fragments.add(node);
+            }
+        }, paragraph.getStart(), paragraph.getEnd());
+        positions.add(paragraph.getEnd());
+        if (fragments.isEmpty()) fragments.add(zeroWidthLinefeed());
+        return objects.get();
+    }
+
     private void walkCellFragments(Paragraph item, java.util.function.BiConsumer<Unit, Decoration> consumer) {
         var model = richTextAreaSkin.getViewModel();
-        if (item.getDecoration().hasTableDecoration()) {
-            model.walkFragments(consumer, item.getStart(), item.getEnd());
-            return;
-        }
         // Piece boundaries are editing history. Adjacent runs of identical
         // text style only need one JavaFX Text node.
         class TextRun {
@@ -360,7 +361,7 @@ class RichListCell extends ListCell<Paragraph> {
         run.flush();
     }
 
-    private ArrayList<Node> overlayFragments(java.util.List<Node> source, int start) {
+    static ArrayList<Node> overlayFragments(RichTextAreaSkin richTextAreaSkin, List<Node> source, int start) {
         var result = new ArrayList<Node>(); int position = start;
         var presentation = richTextAreaSkin.getSkinnable().getPresentation();
         for (Node node : source) {
@@ -393,12 +394,12 @@ class RichListCell extends ListCell<Paragraph> {
         return result;
     }
 
-    private Node buildNode(Unit unit, TextDecoration decoration) {
+    private static Node buildNode(RichTextAreaSkin richTextAreaSkin, Unit unit, TextDecoration decoration) {
         if (unit instanceof TextUnit) {
-            return buildText(unit.getText(), decoration);
+            return buildText(richTextAreaSkin, unit.getText(), decoration);
         } else if (unit instanceof BlockUnit) {
             Block block = ((BlockUnit) unit).getBlock();
-            Text text = buildText(block.getContent(), decoration);
+            Text text = buildText(richTextAreaSkin, block.getContent(), decoration);
             text.setTextOrigin(VPos.TOP);
             var object = new Group(text); object.getProperties().put("rta.object", block.getContent()); return object;
         } else if (unit instanceof EmojiUnit) {
@@ -420,13 +421,13 @@ class RichListCell extends ListCell<Paragraph> {
      * adjacent empty lines one line's flow collapses to zero height, which breaks
      * the click hit-testing, the caret placement and the navigation on that line.
      */
-    private Text zeroWidthLinefeed() {
+    private static Text zeroWidthLinefeed() {
         Text text = new Text(TextBuffer.ZERO_WIDTH_TEXT);
         text.setFont(Font.font(DEFAULT_FONT_SIZE));
         return text;
     }
 
-    private Text buildText(String content, TextDecoration decoration) {
+    private static Text buildText(RichTextAreaSkin richTextAreaSkin, String content, TextDecoration decoration) {
         if ("\n".equals(content)) {
             return zeroWidthLinefeed();
         }

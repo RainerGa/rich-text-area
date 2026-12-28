@@ -43,6 +43,7 @@ class PasteDocumentCmd extends AbstractEditCmd {
     @Override
     public void doRedo(RichTextAreaViewModel viewModel) {
         Objects.requireNonNull(viewModel);
+        if (selection.isDefined()) viewModel.remove(0, 0);
         // Go through all decorations: inserting unit and decorating it
         content.getDecorations().forEach(dm -> {
             int caretPosition = viewModel.getCaretPosition();
@@ -73,6 +74,7 @@ class PasteDocumentCmd extends AbstractEditCmd {
             // 2. delete decoration
             viewModel.undoDecoration();
         });
+        if (selection.isDefined()) viewModel.undo();
     }
 
     @Override

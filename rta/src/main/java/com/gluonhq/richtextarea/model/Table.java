@@ -30,17 +30,17 @@ package com.gluonhq.richtextarea.model;
 import com.gluonhq.richtextarea.Direction;
 import com.gluonhq.richtextarea.Selection;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 /**
  * Table is a {@link Paragraph} with a single text string that contains
  * {@link TextBuffer#ZERO_WIDTH_TABLE_SEPARATOR zero width separators} to
- * indicate the cell separation, ending with an end of line character {@code "\n"}.
+ * indicate the cell separation, optionally ending with a line feed {@code "\n"}.
  *
  * The number of rows and columns of the table is defined by the {@link TableDecoration} that
  * decorates the paragraph.
@@ -69,7 +69,6 @@ public class Table {
      * start of the document
      */
     private final List<Integer> positions;
-    private final List<String> textCells;
 
     public Table(UnitBuffer text, int start, int rows, int columns) {
         this.text = text;
@@ -78,7 +77,6 @@ public class Table {
         this.columns = columns;
 
         positions = getTablePositions();
-        textCells = getTextForCells();
     }
 
     public int getRows() {
@@ -94,21 +92,21 @@ public class Table {
     }
 
     public boolean isCaretAtStartOfCell(int caret) {
-        return caret == start || positions.stream().anyMatch(i -> i + 1 == caret);
+        return caret == cellStart(getCurrentCell(caret));
     }
 
     public boolean isCaretAtEmptyCell(int caret) {
-       int currentCell = getCurrentCell(caret);
-       return textCells.get(currentCell).isEmpty();
+        int cell = getCurrentCell(caret);
+        return cellStart(cell) == positions.get(cell);
+    }
+
+    private int cellStart(int cell) {
+        return cell == 0 ? start : positions.get(cell - 1) + 1;
     }
 
     public Selection getCellSelection(int caret) {
-        int currentCell = getCurrentCell(caret);
-        if (currentCell == 0) {
-            return new Selection(start, start + textCells.get(0).length());
-        } else {
-            return new Selection(positions.get(currentCell - 1) + 1, positions.get(currentCell));
-        }
+        int cell = getCurrentCell(caret);
+        return new Selection(cellStart(cell), positions.get(cell));
     }
 
     public int getNextRow(int caret, Direction direction) {
@@ -169,15 +167,11 @@ public class Table {
     }
 
     public int getCurrentRow(int caret) {
-        return (int) text.getInternalText().substring(0, caret - start).codePoints()
-                .filter(c -> c == TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR)
-                .count() / columns;
+        return getCurrentCell(caret) / columns;
     }
 
     public int getCurrentColumn(int caret) {
-        return (int) text.getInternalText().substring(0, caret - start).codePoints()
-                .filter(c -> c == TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR)
-                .count() % columns;
+        return getCurrentCell(caret) % columns;
     }
 
     public UnitBuffer addColumnAndGetTableText(int caret, Direction direction) {
@@ -226,32 +220,34 @@ public class Table {
                 .replaceAll("" + TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR, "|")
                 .replaceAll(TextBuffer.EMOJI_ANCHOR_TEXT, "\u24D4")
                 .replaceAll("\n", "]");
-        int start = 0;
+        if (!text.getInternalText().endsWith("\n")) tableText += "]";
+        int rowStart = 0;
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < rows; i++) {
-            int end = positions.get((i + 1) * columns - 1);
-            sb.append(tableText, start, end + 1);
+            int end = positions.get((i + 1) * columns - 1) - start;
+            sb.append(tableText, rowStart, end + 1);
             if (i < rows - 1) {
                 sb.append("\n");
             }
-            start = end;
+            rowStart = end + 1;
         }
         LOGGER.fine("Table:\n" + sb);
     }
 
     private static void removeLineFeed(UnitBuffer buffer) {
-        Unit unit = buffer.getUnitList().get(buffer.getUnitList().size() - 1);
+        if (buffer.getUnitList().isEmpty()) return;
+        Unit unit = buffer.getUnitList().getLast();
         String internalText = unit.getInternalText();
         if (unit instanceof TextUnit && internalText.endsWith("\n")) {
-            buffer.getUnitList().remove(unit);
+            buffer.getUnitList().removeLast();
             buffer.getUnitList().add(new TextUnit(internalText.substring(0, internalText.length() - 1)));
         }
     }
 
     private int getCurrentCell(int caret) {
-        int currentRow = getCurrentRow(caret);
-        int currentCol = getCurrentColumn(caret);
-        return currentRow * columns + currentCol;
+        // A caret on a separator still belongs to the cell on its left.
+        int index = Collections.binarySearch(positions, caret);
+        return index >= 0 ? index : Math.min(-index - 1, positions.size() - 1);
     }
 
     List<Integer> getTablePositions() {
@@ -262,13 +258,7 @@ public class Table {
                 .boxed()
                 .map(i -> i + start)
                 .collect(Collectors.toList());
-        positions.add(start + text.length() - 1);
+        positions.add(start + getTableTextLength());
         return positions;
-    }
-
-    private List<String> getTextForCells() {
-        return Stream.of(text.getInternalText().split("" + TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR))
-                .map(s -> s.replace("\n", ""))
-                .collect(Collectors.toList());
     }
 }

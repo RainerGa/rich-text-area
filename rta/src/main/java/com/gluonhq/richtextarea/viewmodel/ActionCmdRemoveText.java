@@ -46,13 +46,7 @@ class ActionCmdRemoveText implements ActionCmd {
     @Override
     public void apply(RichTextAreaViewModel viewModel) {
         if (viewModel.isEditable()) {
-            if (remove == RichTextAreaViewModel.Remove.WORD) {
-                viewModel.removeWord();
-            } else if (remove == RichTextAreaViewModel.Remove.LINE) {
-                viewModel.removeLine();
-            } else {
-                viewModel.getCommandManager().execute(new RemoveTextCmd(caretOffset));
-            }
+            viewModel.removeText(caretOffset, remove);
         }
     }
 

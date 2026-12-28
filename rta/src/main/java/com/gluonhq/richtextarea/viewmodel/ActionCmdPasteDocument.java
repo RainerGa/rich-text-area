@@ -44,7 +44,7 @@ class ActionCmdPasteDocument implements ActionCmd {
     @Override
     public void apply(RichTextAreaViewModel viewModel) {
         if (viewModel.isEditable()) {
-            viewModel.getCommandManager().execute(new PasteDocumentCmd(Objects.requireNonNull(document)));
+            viewModel.pasteDocument(Objects.requireNonNull(document));
         }
     }
 

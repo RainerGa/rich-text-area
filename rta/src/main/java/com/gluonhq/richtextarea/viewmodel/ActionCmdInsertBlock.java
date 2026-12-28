@@ -29,6 +29,7 @@ package com.gluonhq.richtextarea.viewmodel;
 
 import com.gluonhq.richtextarea.Selection;
 import com.gluonhq.richtextarea.model.Block;
+import com.gluonhq.richtextarea.model.BlockUnit;
 import javafx.beans.binding.BooleanBinding;
 
 import java.util.Objects;
@@ -47,8 +48,9 @@ class ActionCmdInsertBlock implements ActionCmd {
     public void apply(RichTextAreaViewModel viewModel) {
         if (Objects.requireNonNull(viewModel).isEditable() && content != null) {
             if (selection != null) {
-                viewModel.getCommandManager().execute(new SelectAndReplaceCmd(
-                        viewModel.getTextBuffer().getInternalSelection(selection), content));
+                viewModel.editText(viewModel.getTextBuffer().getInternalSelection(selection), new BlockUnit(content).getText());
+            } else if (viewModel.hasSelection()) {
+                viewModel.editText(null, new BlockUnit(content).getText());
             } else {
                 viewModel.getCommandManager().execute(new InsertCmd(content));
             }

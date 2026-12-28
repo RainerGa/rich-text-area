@@ -30,8 +30,6 @@ package com.gluonhq.richtextarea.viewmodel;
 import com.gluonhq.richtextarea.Selection;
 import javafx.beans.binding.BooleanBinding;
 
-import java.util.Objects;
-
 class ActionCmdSelectAndInsertText implements ActionCmd {
 
     private final String content;
@@ -44,13 +42,8 @@ class ActionCmdSelectAndInsertText implements ActionCmd {
 
     @Override
     public void apply(RichTextAreaViewModel viewModel) {
-        if (Objects.requireNonNull(viewModel).isEditable() && content != null) {
-            if (selection != null) {
-                viewModel.getCommandManager().execute(new SelectAndReplaceCmd(
-                        viewModel.getTextBuffer().getInternalSelection(selection), content));
-            } else {
-                viewModel.getCommandManager().execute(new InsertCmd(content));
-            }
+        if (content != null) {
+            viewModel.editText(selection == null ? null : viewModel.getTextBuffer().getInternalSelection(selection), content);
         }
     }
 

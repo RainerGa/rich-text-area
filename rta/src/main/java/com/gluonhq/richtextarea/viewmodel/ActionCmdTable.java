@@ -27,19 +27,22 @@
  */
 package com.gluonhq.richtextarea.viewmodel;
 
-import com.gluonhq.richtextarea.Direction;
 import com.gluonhq.richtextarea.Selection;
 import com.gluonhq.richtextarea.model.Paragraph;
 import com.gluonhq.richtextarea.model.ParagraphDecoration;
 import com.gluonhq.richtextarea.model.Table;
 import com.gluonhq.richtextarea.model.TableDecoration;
 import com.gluonhq.richtextarea.model.TextBuffer;
-import com.gluonhq.richtextarea.model.TextUnit;
 import com.gluonhq.richtextarea.model.UnitBuffer;
 import com.gluonhq.richtextarea.undo.CommandManager;
+import com.gluonhq.richtextarea.viewmodel.ReplaceAndDecorateTableCmd.Edit;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.scene.text.TextAlignment;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 class ActionCmdTable implements ActionCmd {
 
@@ -60,7 +63,6 @@ class ActionCmdTable implements ActionCmd {
     private final TableDecoration tableDecoration;
     private final TableOperation tableOperation;
     private final TextAlignment textAlignment;
-    private String text;
 
     public ActionCmdTable(TableDecoration tableDecoration) {
         this(tableDecoration, TableOperation.CREATE_TABLE, null);
@@ -82,174 +84,179 @@ class ActionCmdTable implements ActionCmd {
 
     @Override
     public void apply(RichTextAreaViewModel viewModel) {
-        if (!viewModel.isEditable() || (tableOperation == TableOperation.CREATE_TABLE && tableDecoration == null)) {
+        if (!viewModel.isEditable() || !viewModel.isTableAllowed()) {
             return;
         }
-        CommandManager<RichTextAreaViewModel> commandManager = viewModel.getCommandManager();
-
-        // Create table, if there is no one yet
-        if (tableOperation == TableOperation.CREATE_TABLE &&
-                (viewModel.getDecorationAtParagraph() == null || !viewModel.getDecorationAtParagraph().hasTableDecoration())) {
-            viewModel.clearSelection();
-
-            int length = tableDecoration.getRows() * tableDecoration.getColumns() - 1;
-            text = (length <= 0 ? "" : ("" + TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR).repeat(length));
-            viewModel.getParagraphWithCaret().ifPresent(p -> {
-                if (p.getEnd() - p.getStart() > 1) {
-                    text = "\n" + text;
-                }
-                if (viewModel.getCaretPosition() != p.getEnd() - 1) {
-                    text = text + "\n";
-                }
-            });
-            commandManager.execute(new InsertAndDecorateTableCmd(text, ParagraphDecoration.builder().tableDecoration(tableDecoration).build()));
-        } else if (tableOperation != TableOperation.CREATE_TABLE &&
-                viewModel.getDecorationAtParagraph() != null && viewModel.getDecorationAtParagraph().hasTableDecoration()) {
-            viewModel.clearSelection();
-            // modify existing table by adding or removing a column or a row
-            TableDecoration oldTableDecoration = viewModel.getDecorationAtParagraph().getTableDecoration();
-            int caret = viewModel.getCaretPosition();
-            int oldColumns = oldTableDecoration.getColumns();
-            int oldRows = oldTableDecoration.getRows();
-
-            viewModel.getParagraphWithCaret().ifPresent(p -> {
-                UnitBuffer buffer = new UnitBuffer();
-                viewModel.walkFragments((u, d) -> buffer.append(u), p.getStart(), p.getEnd());
-                Table table = new Table(buffer, p.getStart(), oldRows, oldColumns);
-                int currentRow = table.getCurrentRow(caret);
-                int currentCol = table.getCurrentColumn(caret);
-                switch (tableOperation) {
-                    case ADD_ROW_BELOW:
-                    case ADD_ROW_ABOVE: {
-                        Direction direction = tableOperation == TableOperation.ADD_ROW_BELOW ? Direction.DOWN : Direction.UP;
-                        // add a row
-                        int newRow = table.getNextRow(caret, direction);
-                        TableDecoration newTableDecoration = TableDecoration.fromTableDecorationInsertingRow(oldTableDecoration, newRow);
-                        int newCaret = table.getCaretAt(caret, direction);
-                        viewModel.setCaretPosition(newCaret);
-                        commandManager.execute(new InsertAndDecorateTableCmd(("" + TextBuffer.ZERO_WIDTH_TABLE_SEPARATOR).repeat(oldColumns),
-                                ParagraphDecoration.builder().tableDecoration(newTableDecoration).build()));
-                        viewModel.setCaretPosition(newCaret + (tableOperation == TableOperation.ADD_ROW_BELOW ? 1 : 0));
-                    }
-                    break;
-                    case DELETE_ROW: {
-                        if (oldRows > 1) {
-                            // remove a row
-                            TableDecoration newTableDecoration = TableDecoration.fromTableDecorationDeletingRow(oldTableDecoration, currentRow);
-                            // move caret to beginning of current row
-                            int newCaret = table.getCaretAt(caret, Direction.UP);
-                            viewModel.setCaretPosition(newCaret);
-                            int length = table.getRowLength(caret);
-                            commandManager.execute(new RemoveAndDecorateTableCmd(0, length,
-                                    ParagraphDecoration.builder().tableDecoration(newTableDecoration).build()));
-                            viewModel.setCaretPosition(newCaret);
-                        }
-                    }
-                    break;
-                    case ADD_COLUMN_BEFORE:
-                    case ADD_COLUMN_AFTER: {
-                        Direction direction = tableOperation == TableOperation.ADD_COLUMN_AFTER ? Direction.FORWARD : Direction.BACK;
-                        // add a column
-                        int newCol = table.getNextColumn(caret, direction);
-                        TableDecoration newTableDecoration = TableDecoration.fromTableDecorationInsertingColumn(oldTableDecoration, newCol);
-                        UnitBuffer newBuffer = table.addColumnAndGetTableText(caret, direction);
-                        viewModel.setCaretPosition(p.getStart());
-                        commandManager.execute(new ReplaceAndDecorateTableCmd(0, table.getTableTextLength(), newBuffer.getText(),
-                                ParagraphDecoration.builder().tableDecoration(newTableDecoration).build()));
-                        viewModel.setCaretPosition(new Table(newBuffer, p.getStart(), oldRows, oldColumns + 1).getCaretAtColumn(newCol));
-                    }
-                    break;
-                    case DELETE_COLUMN: {
-                        if (oldColumns > 1) {
-                            // remove a column
-                            TableDecoration newTableDecoration = TableDecoration.fromTableDecorationDeletingColumn(oldTableDecoration, currentCol);
-                            UnitBuffer newBuffer = table.removeColumnAndGetText(caret);
-                            viewModel.setCaretPosition(p.getStart());
-                            commandManager.execute(new ReplaceAndDecorateTableCmd(0, table.getTableTextLength(), newBuffer.getText(),
-                                    ParagraphDecoration.builder().tableDecoration(newTableDecoration).build()));
-                            viewModel.setCaretPosition(new Table(newBuffer, p.getStart(), oldRows, oldColumns - 1).getCaretAtColumn(Math.max(currentCol - 1, 0)));
-                        }
-                    }
-                    break;
-                    case DELETE_TABLE: {
-                        viewModel.setCaretPosition(p.getStart());
-                        commandManager.execute(new RemoveAndDecorateTableCmd(0, p.getEnd() - p.getStart() - 1, ParagraphDecoration.builder().presets().build()));
-                        viewModel.setCaretPosition(Math.max(p.getStart() - 1, 0));
-                    }
-                    break;
-                    case DELETE_CELL_CONTENT: {
-                        Selection cellSelection = table.getCellSelection(caret);
-                        if (cellSelection.isDefined()) {
-                            viewModel.setCaretPosition(cellSelection.getStart());
-                            commandManager.execute(new RemoveTextCmd(0, cellSelection.getEnd() - cellSelection.getStart()));
-                        }
-                    }
-                    break;
-                    case ALIGN_CELL_CONTENT: {
-                        oldTableDecoration.getCellAlignment()[currentRow][currentCol] = textAlignment;
-                        commandManager.execute(new DecorateCmd(ParagraphDecoration.builder().tableDecoration(oldTableDecoration).build()));
-                    }
-                    break;
-                    default:
-                        break;
-                }
-            });
+        Paragraph paragraph = viewModel.getParagraphWithCaret().orElse(null);
+        if (paragraph == null) {
+            return;
         }
-        viewModel.getParagraphWithCaret().filter(p -> p.getEnd() > 0 && p.getDecoration().hasTableDecoration()).ifPresent(p -> {
-            TableDecoration tableDecoration = viewModel.getDecorationAtParagraph().getTableDecoration();
-            UnitBuffer buffer = new UnitBuffer();
-            viewModel.walkFragments((u, d) -> buffer.append(u), p.getStart(), p.getEnd());
-            buffer.getUnitList().add(0, new TextUnit("["));
-            new Table(buffer, 0, tableDecoration.getRows(), tableDecoration.getColumns()).printTable();
-        });
+        CommandManager<RichTextAreaViewModel> commands = viewModel.getCommandManager();
+        int caret = viewModel.getCaretPosition();
+        int start = paragraph.getStart();
+        int end = paragraph.getEnd();
+        if (tableOperation == TableOperation.CREATE_TABLE) {
+            if (paragraph.getDecoration().hasTableDecoration() || tableDecoration == null ||
+                    tableDecoration.getRows() < 1 || tableDecoration.getColumns() < 1) {
+                return;
+            }
+            String prefix = caret > start ? "\n" : "";
+            boolean beforeLineFeed = caret == end - 1 && "\n".equals(viewModel.getTextBuffer().getText(caret, end));
+            int separators = tableDecoration.getRows() * tableDecoration.getColumns() - 1;
+            String content = prefix + TextBuffer.ZERO_WIDTH_TEXT.repeat(separators) + (beforeLineFeed ? "" : "\n");
+            commands.execute(new ReplaceAndDecorateTableCmd(List.of(Edit.insert(caret, content)),
+                    caret + prefix.length(), style(tableDecoration)));
+            return;
+        }
+        if (!paragraph.getDecoration().hasTableDecoration()) {
+            return;
+        }
+        if (tableOperation == TableOperation.DELETE_TABLE) {
+            int index = viewModel.getCaretParagraphIndex();
+            ParagraphDecoration following = index + 1 < viewModel.getParagraphList().size()
+                    ? viewModel.getParagraphList().get(index + 1).getDecoration()
+                    : ParagraphDecoration.builder().presets().build();
+            commands.execute(new RemoveAndDecorateTableCmd(start, end, following));
+            return;
+        }
+
+        TableDecoration original = paragraph.getDecoration().getTableDecoration();
+        int rows = original.getRows();
+        int columns = original.getColumns();
+        Table table = readTable(viewModel, paragraph, original);
+        if (table == null) {
+            return;
+        }
+        int row = table.getCurrentRow(caret);
+        int column = table.getCurrentColumn(caret);
+
+        switch (tableOperation) {
+            case ADD_ROW_BELOW, ADD_ROW_ABOVE -> {
+                boolean below = tableOperation == TableOperation.ADD_ROW_BELOW;
+                int target = below ? row + 1 : row;
+                int position = below ? table.getCaretAtColumn(target * columns - 1)
+                        : cellStart(table, start, target * columns);
+                TableDecoration updated = TableDecoration.fromTableDecorationInsertingRow(original, target);
+                System.arraycopy(original.getCellAlignment()[row], 0, updated.getCellAlignment()[target], 0, columns);
+                commands.execute(new ReplaceAndDecorateTableCmd(
+                        List.of(Edit.insert(position, TextBuffer.ZERO_WIDTH_TEXT.repeat(columns))),
+                        below ? position + 1 : position, style(updated)));
+            }
+            case DELETE_ROW -> {
+                if (rows <= 1) {
+                    return;
+                }
+                boolean last = row == rows - 1;
+                int first = cellStart(table, start, row * columns);
+                int limit = table.getCaretAtColumn((row + 1) * columns - 1);
+                Edit deletion = last ? Edit.delete(first - 1, limit) : Edit.delete(first, limit + 1);
+                int resultCaret = last ? cellStart(table, start, (row - 1) * columns) : first;
+                commands.execute(new ReplaceAndDecorateTableCmd(List.of(deletion), resultCaret,
+                        style(TableDecoration.fromTableDecorationDeletingRow(original, row))));
+            }
+            case ADD_COLUMN_BEFORE, ADD_COLUMN_AFTER -> {
+                boolean after = tableOperation == TableOperation.ADD_COLUMN_AFTER;
+                int target = after ? column + 1 : column;
+                TableDecoration updated = TableDecoration.fromTableDecorationInsertingColumn(original, target);
+                List<Edit> edits = new ArrayList<>(rows);
+                for (int i = 0; i < rows; i++) {
+                    int index = i * columns + column;
+                    int position = after ? table.getCaretAtColumn(index) : cellStart(table, start, index);
+                    edits.add(Edit.insert(position, TextBuffer.ZERO_WIDTH_TEXT));
+                    updated.getCellAlignment()[i][target] = original.getCellAlignment()[i][column];
+                }
+                int resultCaret = edits.get(row).start() + row + (after ? 1 : 0);
+                commands.execute(new ReplaceAndDecorateTableCmd(edits, resultCaret, style(updated)));
+            }
+            case DELETE_COLUMN -> {
+                if (columns <= 1) {
+                    return;
+                }
+                boolean last = column == columns - 1;
+                int resultCaret = cellStart(table, start, row * columns + (last ? column - 1 : column));
+                List<Edit> edits = new ArrayList<>(rows);
+                for (int i = 0; i < rows; i++) {
+                    int index = i * columns + column;
+                    int first = cellStart(table, start, index);
+                    int limit = table.getCaretAtColumn(index);
+                    Edit deletion = last ? Edit.delete(first - 1, limit) : Edit.delete(first, limit + 1);
+                    edits.add(deletion);
+                    if (i < row) {
+                        resultCaret -= deletion.removed();
+                    }
+                }
+                commands.execute(new ReplaceAndDecorateTableCmd(edits, resultCaret,
+                        style(TableDecoration.fromTableDecorationDeletingColumn(original, column))));
+            }
+            case DELETE_CELL_CONTENT -> {
+                Selection cell = table.getCellSelection(caret);
+                if (cell.isDefined()) {
+                    commands.execute(new ReplaceAndDecorateTableCmd(
+                            List.of(Edit.delete(cell.getStart(), cell.getEnd())), cell.getStart(), style(original)));
+                }
+            }
+            case ALIGN_CELL_CONTENT -> {
+                if (original.getCellAlignment()[row][column] != textAlignment) {
+                    TextAlignment[][] alignments = Arrays.stream(original.getCellAlignment())
+                            .map(TextAlignment[]::clone).toArray(TextAlignment[][]::new);
+                    alignments[row][column] = textAlignment;
+                    TableDecoration updated = new TableDecoration(rows, columns, alignments, original.getColumnWidths());
+                    commands.execute(new ReplaceAndDecorateTableCmd(List.of(), caret, style(updated)));
+                }
+            }
+            default -> { }
+        }
+    }
+
+    private static int cellStart(Table table, int start, int index) {
+        return index == 0 ? start : table.getCaretAtColumn(index - 1) + 1;
+    }
+
+    private static ParagraphDecoration style(TableDecoration table) {
+        return ParagraphDecoration.builder().tableDecoration(table).build();
+    }
+
+    private static Table readTable(RichTextAreaViewModel model, Paragraph paragraph, TableDecoration style) {
+        UnitBuffer buffer = new UnitBuffer();
+        model.walkFragments((unit, decoration) -> buffer.append(unit), paragraph.getStart(), paragraph.getEnd());
+        Table table = new Table(buffer, paragraph.getStart(), style.getRows(), style.getColumns());
+        // A partial edit or malformed document can temporarily disagree with its dimensions.
+        int last = paragraph.getStart() + table.getTableTextLength();
+        return table.getCurrentRow(last) == style.getRows() - 1 && table.getCurrentColumn(last) == style.getColumns() - 1
+                ? table : null;
     }
 
     @Override
-    public BooleanBinding getDisabledBinding(RichTextAreaViewModel viewModel) {
-        return Bindings.createBooleanBinding(
-                () -> {
-                    if (!viewModel.isEditable() || !viewModel.isTableAllowed()) {
-                        // table options disabled if control is not editable or if tables are not allowed
-                        return true;
-                    }
-                    if (tableOperation == TableOperation.CREATE_TABLE) {
-                        // create table disabled if already exists one
-                        return (viewModel.getDecorationAtParagraph() != null && viewModel.getDecorationAtParagraph().hasTableDecoration());
-                    } else {
-                        if (viewModel.getDecorationAtParagraph() == null || !viewModel.getDecorationAtParagraph().hasTableDecoration()) {
-                            // table operations disabled if there is no table
-                            return true;
-                        }
-                        TableDecoration tableDecoration = viewModel.getDecorationAtParagraph().getTableDecoration();
-                        int oldColumns = tableDecoration.getColumns();
-                        int oldRows = tableDecoration.getRows();
-                        if (tableOperation == TableOperation.DELETE_ROW) {
-                            // delete row disabled if rows <= 1
-                            return oldRows <= 1;
-                        }
-                        if (tableOperation == TableOperation.DELETE_COLUMN) {
-                            // delete row disabled if columns <= 1
-                            return oldColumns <= 1;
-                        }
-                        Paragraph paragraph = viewModel.getParagraphWithCaret().orElse(null);
-                        if (paragraph != null) {
-                            int caret = viewModel.getCaretPosition();
-                            UnitBuffer buffer = new UnitBuffer();
-                            viewModel.walkFragments((u, d) -> buffer.append(u), paragraph.getStart(), paragraph.getEnd());
-                            Table table = new Table(buffer, paragraph.getStart(), oldRows, oldColumns);
-                            if (tableOperation == TableOperation.DELETE_CELL_CONTENT) {
-                                // disable if cell has no content
-                                return table.isCaretAtEmptyCell(caret);
-                            }
-                            if (tableOperation == TableOperation.ALIGN_CELL_CONTENT) {
-                                // disable if alignment is the same
-                                return (tableDecoration.getCellAlignment()[table.getCurrentRow(caret)][table.getCurrentColumn(caret)] == textAlignment);
-                            }
-                        }
-                        return false;
-                    }
-                },
-                viewModel.editableProperty(), viewModel.decorationAtParagraphProperty(), viewModel.caretPositionProperty());
+    public BooleanBinding getDisabledBinding(RichTextAreaViewModel model) {
+        return Bindings.createBooleanBinding(() -> {
+            if (!model.isEditable() || !model.isTableAllowed()) {
+                return true;
+            }
+            Paragraph paragraph = model.getParagraphWithCaret().orElse(null);
+            if (paragraph == null) {
+                return true;
+            }
+            if (tableOperation == TableOperation.CREATE_TABLE) {
+                return paragraph.getDecoration().hasTableDecoration() || tableDecoration == null ||
+                        tableDecoration.getRows() < 1 || tableDecoration.getColumns() < 1;
+            }
+            if (!paragraph.getDecoration().hasTableDecoration()) {
+                return true;
+            }
+            TableDecoration style = paragraph.getDecoration().getTableDecoration();
+            return switch (tableOperation) {
+                case DELETE_ROW -> style.getRows() <= 1;
+                case DELETE_COLUMN -> style.getColumns() <= 1;
+                case DELETE_CELL_CONTENT, ALIGN_CELL_CONTENT -> {
+                    Table table = readTable(model, paragraph, style);
+                    int caret = model.getCaretPosition();
+                    yield table == null || (tableOperation == TableOperation.DELETE_CELL_CONTENT
+                            ? table.isCaretAtEmptyCell(caret)
+                            : style.getCellAlignment()[table.getCurrentRow(caret)][table.getCurrentColumn(caret)] == textAlignment);
+                }
+                default -> false;
+            };
+        }, model.editableProperty(), model.tableAllowedProperty(),
+                model.decorationAtParagraphProperty(), model.caretPositionProperty());
     }
-
 }

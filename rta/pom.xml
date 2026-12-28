@@ -232,6 +232,8 @@
                                 <testInclude>com/gluonhq/richtextarea/model/ForkFeaturesTest.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/model/ForkExtensionTest.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/ForkControlTest.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/Table*Test.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/viewmodel/Table*Test.java</testInclude>
                             </testIncludes>
                         </configuration>
                     </plugin>

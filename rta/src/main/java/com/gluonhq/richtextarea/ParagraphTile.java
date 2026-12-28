@@ -68,7 +68,9 @@ import javafx.scene.text.TextAlignment;
 import javafx.scene.text.TextFlow;
 import javafx.util.Duration;
 
+import java.text.BreakIterator;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -326,11 +328,13 @@ class ParagraphTile extends HBox {
         int r = decoration.getTableDecoration().getRows();
         int c = decoration.getTableDecoration().getColumns();
         TextAlignment[][] ta = decoration.getTableDecoration().getCellAlignment();
+        double[] widths = decoration.getTableDecoration().getColumnWidths();
+        double total = Arrays.stream(widths).sum();
+        double tableWidth = richTextAreaSkin.textFlowPrefWidthProperty.get();
+        grid.setPrefWidth(tableWidth);
         for (int j = 0; j < c; j++) {
             ColumnConstraints cc = new ColumnConstraints();
-            double[] widths = decoration.getTableDecoration().getColumnWidths();
-            if (widths.length == c) cc.setPercentWidth(100.0 * widths[j] / java.util.Arrays.stream(widths).sum());
-            else cc.setPercentWidth(100.0 / (double) c);
+            cc.setPercentWidth(widths.length == c ? 100 * (widths[j] / total) : 100.0 / c);
             grid.getColumnConstraints().add(cc);
         }
         int index = 0;
@@ -353,8 +357,9 @@ class ParagraphTile extends HBox {
                     cellFragments.add(new Text(TextBuffer.ZERO_WIDTH_TEXT));
                 }
                 layer.setContent(cellFragments, background, pd, true, true);
-                // Use available width per column instead of fixed 100px
-                double cellWidth = richTextAreaSkin.textFlowPrefWidthProperty.get() / c;
+                // Wrap and measure at the same width as the grid, allowing for the cell edges.
+                double share = grid.getColumnConstraints().get(j).getPercentWidth() / 100;
+                double cellWidth = Math.max(1, Math.floor(tableWidth * share) - 2);
                 layer.updatePrefWidth(cellWidth);
                 layers.add(layer);
                 grid.add(layer, j, i);
@@ -369,7 +374,7 @@ class ParagraphTile extends HBox {
             grid.getRowConstraints().add(rc);
         }
         HBox gridBox = new HBox(grid);
-        gridBox.setPrefWidth(richTextAreaSkin.textFlowPrefWidthProperty.get());
+        gridBox.setPrefWidth(tableWidth);
         gridBox.setAlignment(decoration.getAlignment().equals(TextAlignment.LEFT) ? Pos.TOP_LEFT :
                 decoration.getAlignment().equals(TextAlignment.RIGHT) ? Pos.TOP_RIGHT : Pos.TOP_CENTER);
         return gridBox;
@@ -579,33 +584,29 @@ class ParagraphTile extends HBox {
     }
 
     int getNextTableCellPosition(boolean down) {
-        if (!paragraph.getDecoration().hasTableDecoration() ||
-            layers.stream().noneMatch(Layer::hasCaret)) {
-            return -1;
-        }
-        int r = paragraph.getDecoration().getTableDecoration().getRows();
-        int c = paragraph.getDecoration().getTableDecoration().getColumns();
-        int nextCell = -1;
-        for (int i = 0; i < r; i++) {
-            for (int j = 0; j < c; j++) {
-                int cellWithCaret = j + i * c;
-                if (layers.get(cellWithCaret).hasCaret()) {
-                    int p = viewModel.getCaretPosition();
-                    if ((down && i == r - 1 && p < layers.get(cellWithCaret).getCaretLimit() - 1) ||
-                            (!down && p > layers.get(cellWithCaret).start && i == 0)) {
-                        // up & first row, or down & last row, move to start or to end before leaving the table
-                        return down ? layers.get(cellWithCaret).getCaretLimit() - 1 : layers.get(cellWithCaret).start;
-                    }
-                    nextCell = j + (i + (down ? 1 : -1)) * c;
-                    break;
-                }
+        if (!paragraph.getDecoration().hasTableDecoration()) return -1;
+        int position = viewModel.getCaretPosition();
+        int step = down ? 1 : -1;
+        for (int index = 0; index < layers.size(); index++) {
+            Layer cell = layers.get(index);
+            if (!cell.ownsCaret(position)) continue;
+            var layout = cell.textFlow.getLayoutInfo();
+            var caret = layout.caretInfoAt(position - cell.start, true);
+            double x = caret.getSegmentCount() == 0 ? 0 : caret.getSegmentAt(0).getMinX();
+            int nextLine = cell.lineAt(position) + step;
+            if (nextLine >= 0 && nextLine < layout.getTextLineCount()) {
+                return cell.positionOnLine(nextLine, x);
             }
+            int nextCell = index + step * paragraph.getDecoration().getTableDecoration().getColumns();
+            if (nextCell >= 0 && nextCell < layers.size()) {
+                Layer target = layers.get(nextCell);
+                return target.positionOnLine(down ? 0 : target.textFlow.getLayoutInfo().getTextLineCount() - 1, x);
+            }
+            int edge = down ? cell.getCaretLimit() - 1 : cell.start;
+            if (position != edge) return edge;
+            return down ? paragraph.getEnd() : Math.max(0, paragraph.getStart() - 1);
         }
-
-        return down ? // down: move to start of next row, or beginning of paragraph after table
-                (nextCell < layers.size() ? layers.get(nextCell).start : layers.get(r * c - 1).end) :
-                // up: move to end of prev row, or end of paragraph before table
-                (nextCell >= 0 ? Math.max(0, layers.get(nextCell).end - 1) : Math.max(0, layers.get(0).start - 1));
+        return -1;
     }
 
     private void updateCaretPosition(int caretPosition) {
@@ -639,6 +640,7 @@ class ParagraphTile extends HBox {
             this.start = start;
             this.end = end;
             this.isTableCell = isTableCell;
+            if (isTableCell) textFlow.relocate(1, 1);
             caretTimeline.setCycleCount(Timeline.INDEFINITE);
             textFlow.setFocusTraversable(false);
             textFlow.getStyleClass().setAll("text-flow");
@@ -788,10 +790,42 @@ class ParagraphTile extends HBox {
         }
 
         @SuppressWarnings("deprecation")
+        private HitInfo hit(MouseEvent e) {
+            if (isTableCell) return textFlow.getHitInfo(textFlow.screenToLocal(e.getScreenX(), e.getScreenY()));
+            Point2D local = screenToLocal(e.getScreenX(), e.getScreenY());
+            return textFlow.hitTest(local.subtract(textFlowLayoutX, textFlowLayoutY));
+        }
+
+        private void selectCellText(HitInfo hit, boolean word) {
+            int from = start;
+            int to = getCaretLimit() - 1;
+            if (word && to > start) {
+                // Use the character under the pointer, not the insertion point
+                // just before it, which can resolve to the previous cell's word.
+                int clicked = Math.clamp(start + hit.getCharIndex(), start, to - 1);
+                BreakIterator words = BreakIterator.getWordInstance();
+                words.setText(viewModel.getTextBuffer().getCharacterIterator());
+                from = Math.max(start, words.preceding(clicked + 1));
+                to = Math.min(to, words.following(clicked));
+            }
+            richTextAreaSkin.mouseDragStart = from;
+            viewModel.setCaretPosition(to);
+            viewModel.setSelection(new Selection(from, to));
+        }
+
         void mousePressedListener(MouseEvent e) {
-            Point2D localEvent = screenToLocal(e.getScreenX(), e.getScreenY());
+            if (isTableCell && e.getButton() == MouseButton.SECONDARY) {
+                HitInfo hitInfo = hit(e);
+                Selection selection = viewModel.getSelection();
+                int clicked = start + hitInfo.getCharIndex();
+                if (!selection.isDefined() || clicked < selection.getStart() || clicked >= selection.getEnd()) {
+                    viewModel.clearSelection();
+                    viewModel.setCaretPosition(insertionPosition(hitInfo.getInsertionIndex()));
+                }
+                control.requestFocus();
+            }
             if (e.getButton() == MouseButton.PRIMARY && !(e.isMiddleButtonDown() || e.isSecondaryButtonDown())) {
-                HitInfo hitInfo = textFlow.hitTest(new Point2D(localEvent.getX() - textFlowLayoutX, localEvent.getY() - textFlowLayoutY));
+                HitInfo hitInfo = hit(e);
                 Selection prevSelection = viewModel.getSelection();
                 int prevCaretPosition = viewModel.getCaretPosition();
                 int insertionIndex = hitInfo.getInsertionIndex();
@@ -800,7 +834,9 @@ class ParagraphTile extends HBox {
                     // still has a valid caret position at the start.
                     int globalInsertionIndex = insertionPosition(insertionIndex);
                     if (!(e.isControlDown() || e.isAltDown() || e.isShiftDown() || e.isMetaDown() || e.isShortcutDown())) {
-                        if (e.getClickCount() != 3 && viewModel.isEmptyParagraph(paragraph)) {
+                        if (isTableCell && (e.getClickCount() == 2 || e.getClickCount() == 3)) {
+                            selectCellText(hitInfo, e.getClickCount() == 2);
+                        } else if (e.getClickCount() != 3 && viewModel.isEmptyParagraph(paragraph)) {
                             // Word/LibreOffice: a click on an empty line always places the
                             // caret on the first position of that line. A double click
                             // behaves like a plain click, as selectCurrentWord() would
@@ -813,11 +849,7 @@ class ParagraphTile extends HBox {
                             if (e.getClickCount() == 2) {
                                 viewModel.selectCurrentWord();
                             } else if (e.getClickCount() == 3) {
-                                if (isTableCell) {
-                                    viewModel.setSelection(new Selection(start, end));
-                                } else {
-                                    viewModel.selectCurrentParagraph();
-                                }
+                                viewModel.selectCurrentParagraph();
                             } else {
                                 richTextAreaSkin.mouseDragStart = globalInsertionIndex;
                                 viewModel.clearSelection();
@@ -839,10 +871,8 @@ class ParagraphTile extends HBox {
             }
         }
 
-        @SuppressWarnings("deprecation")
         void mouseDraggedListener(MouseEvent e) {
-            Point2D localEvent = screenToLocal(e.getScreenX(), e.getScreenY());
-            HitInfo hitInfo = textFlow.hitTest(new Point2D(localEvent.getX() - textFlowLayoutX, localEvent.getY() - textFlowLayoutY));
+            HitInfo hitInfo = hit(e);
             if (hitInfo.getInsertionIndex() >= 0) {
                 int dragEnd = isTableCell ? insertionPosition(hitInfo.getInsertionIndex()) : start + hitInfo.getInsertionIndex();
                 viewModel.setSelection(new Selection(richTextAreaSkin.mouseDragStart, dragEnd));
@@ -871,7 +901,28 @@ class ParagraphTile extends HBox {
             return textNode != null ? textNode.getFont() : Font.font(DEFAULT_FONT_SIZE);
         }
 
+        private int lineAt(int position) {
+            var layout = textFlow.getLayoutInfo();
+            int line = 0;
+            while (line + 1 < layout.getTextLineCount()
+                    && layout.getTextLine(line + 1, false).start() <= position - start) line++;
+            return line;
+        }
+
+        private int positionOnLine(int lineIndex, double x) {
+            var layout = textFlow.getLayoutInfo();
+            if (layout.getTextLineCount() == 0) return start;
+            var line = layout.getTextLine(lineIndex, false);
+            double y = line.bounds().getMinY() + line.bounds().getHeight() / 2;
+            int hit = textFlow.getHitInfo(new Point2D(x, y)).getInsertionIndex();
+            // The first position of a wrapped line belongs to that line, even
+            // if a click at the previous line's right edge returns the same offset.
+            int last = lineIndex + 1 < layout.getTextLineCount() ? line.end() - 1 : line.end();
+            return insertionPosition(Math.max(line.start(), Math.min(hit, last)));
+        }
+
         int getNextRowPosition(double x, boolean down) {
+            if (isTableCell) return positionOnLine(lineAt(viewModel.getCaretPosition()), x);
             Bounds caretBounds = caretShape.getLayoutBounds();
             double nextRowPos = x < 0d ?
                     down ?
@@ -882,11 +933,6 @@ class ParagraphTile extends HBox {
             @SuppressWarnings("deprecation")
             HitInfo hitInfo = textFlow.hitTest(new Point2D(xPos, nextRowPos));
             int insertionIndex = hitInfo.getInsertionIndex();
-            if (isTableCell) {
-                // Home and End move within the active cell. Vertical table
-                // navigation is handled by getNextTableCellPosition.
-                return insertionPosition(insertionIndex);
-            }
             // The caret glyph is a few pixels taller than the text flow. When moving
             // down from the last visual row of a paragraph, the projected hit point
             // lands just below the flow and hitTest can report an index one position
@@ -957,8 +1003,9 @@ class ParagraphTile extends HBox {
             if (getScene() != null) {
                 caretTimeline.play();
             }
-            caretShape.setLayoutX(textFlowLayoutX);
-            caretShape.setLayoutY(textFlowLayoutY);
+            // getCaretShape already includes the text flow's insets.
+            caretShape.setLayoutX(isTableCell ? textFlow.getLayoutX() : textFlowLayoutX);
+            caretShape.setLayoutY(isTableCell ? textFlow.getLayoutY() : textFlowLayoutY);
             updateCaretOrigin();
         }
 

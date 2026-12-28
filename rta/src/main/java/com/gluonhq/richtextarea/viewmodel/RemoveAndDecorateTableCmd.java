@@ -27,47 +27,43 @@
  */
 package com.gluonhq.richtextarea.viewmodel;
 
-import com.gluonhq.richtextarea.model.Decoration;
 import com.gluonhq.richtextarea.model.ParagraphDecoration;
+import com.gluonhq.richtextarea.model.TextBuffer;
 
-import java.util.Objects;
+/** Removes a complete table paragraph, including its terminating line feed when present. */
+final class RemoveAndDecorateTableCmd extends AbstractEditCmd {
 
-class RemoveAndDecorateTableCmd extends AbstractEditCmd {
+    private final int start;
+    private final int end;
+    private final ParagraphDecoration following;
 
-    private final int caretOffset;
-    private final int length;
-    private final Decoration decoration;
-
-    public RemoveAndDecorateTableCmd(int caretOffset, int length, Decoration decoration) {
-        this.caretOffset = caretOffset;
-        this.length = length;
-        this.decoration = decoration;
+    RemoveAndDecorateTableCmd(int start, int end, ParagraphDecoration following) {
+        this.start = start;
+        this.end = end;
+        this.following = following;
     }
 
     @Override
-    public void doRedo(RichTextAreaViewModel viewModel) {
-        // 1. Remove
-        Objects.requireNonNull(viewModel).remove(caretOffset, length);
-
-        // 2. Decorate
-        if (decoration instanceof ParagraphDecoration) {
-            viewModel.decorate(decoration);
+    public void doRedo(RichTextAreaViewModel model) {
+        model.clearSelection();
+        model.setCaretPosition(-1);
+        TextBuffer buffer = model.getTextBuffer();
+        // A deletion joining paragraphs carries the first paragraph's style
+        // forward. Preserve the following paragraph, even if it is another table.
+        buffer.decorate(start, end, following);
+        if (end > start) {
+            buffer.delete(start, end - start);
         }
+        model.setCaretPosition(start);
     }
 
     @Override
-    public void doUndo(RichTextAreaViewModel viewModel) {
-        // 1. Decorate
-        if (decoration instanceof ParagraphDecoration) {
-            Objects.requireNonNull(viewModel).undoDecoration();
+    public void doUndo(RichTextAreaViewModel model) {
+        model.clearSelection();
+        model.setCaretPosition(-1);
+        if (end > start) {
+            model.undo();
         }
-        // 2. Remove
-        viewModel.undo();
-    }
-
-    @Override
-    public String toString() {
-        return "RemoveAndDecorateTableCmd[" + super.toString() + ", Remove <" + caretOffset + ", " + length + "]> " +
-                " <Decorate: [" + decoration + "]>";
+        model.undo();
     }
 }

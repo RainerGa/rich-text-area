@@ -48,6 +48,20 @@ Each cell owns the insertion position before its separator. Clicking or dragging
 past the text stays in that cell. A table at the end of the document also
 supports an empty last cell without an extra newline.
 
+**Editing tables**
+
+- Tab selects the contents of the next cell. Shift+Tab selects the previous
+  cell. In an empty cell the caret is ready for typing. In the last cell of
+  an editable table, Tab adds one row and moves to its first cell.
+- Up and Down move through wrapped lines before crossing into the same
+  column of the adjacent row. Double-click selects a word in the current
+  cell. Triple-click selects the cell contents.
+- Delete, Backspace and Cut preserve cell boundaries when editing text in
+  a table. Inserting or removing a row or column preserves the formatting
+  of the remaining cells. Undo restores the previous selection in one step.
+- Each table occupies a single paragraph. Enter moves between rows or out
+  of the table. Line breaks pasted into a cell become spaces.
+
 `Fields.PluginField` stores literal identifiers, configuration and cached text;
 it does not execute extensions. `Fields.snapshotStored` copies built-in field
 configuration and rejects unknown subclasses before calling their methods.
@@ -106,6 +120,22 @@ kopiert. Die Einfügeposition vor dem Zelltrenner gehört zur jeweiligen Zelle.
 Klicken und Ziehen hinter das letzte Zeichen bleiben in dieser Zelle. Am
 Dokumentende kann die letzte Zelle auch ohne abschließenden Zeilenumbruch
 leer sein.
+
+**Tabellen bearbeiten**
+
+- Tab markiert den Inhalt der nächsten Zelle, Umschalt+Tab den der vorherigen.
+  In einer leeren Zelle kann man direkt schreiben. In der letzten Zelle einer
+  bearbeitbaren Tabelle fügt Tab eine Zeile an und springt in deren erste Zelle.
+- Die Pfeiltasten nach oben und unten durchlaufen zunächst die Textzeilen
+  einer Zelle und wechseln dann in derselben Spalte zur benachbarten Zeile.
+  Ein Doppelklick markiert ein Wort, ein Dreifachklick den Zellinhalt.
+- Entf, Rücktaste und Ausschneiden erhalten beim Bearbeiten von Zelltext die
+  Zellgrenzen. Beim Einfügen oder Löschen von Zeilen und Spalten behalten
+  die übrigen Zellen ihre Formatierung. Rückgängig stellt die vorherige
+  Auswahl in einem Schritt wieder her.
+- Jede Tabelle belegt einen Absatz. Die Eingabetaste wechselt die Zeile
+  oder verlässt die Tabelle. Beim Einfügen in eine Zelle werden
+  Zeilenumbrüche zu Leerzeichen.
 
 `Fields.PluginField` speichert literale Kennungen, Konfiguration und
 gecachten Text, führt aber keine Erweiterungen aus. `Fields.snapshotStored`

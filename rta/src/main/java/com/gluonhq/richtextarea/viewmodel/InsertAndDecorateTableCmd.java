@@ -45,13 +45,15 @@ class InsertAndDecorateTableCmd extends AbstractEditCmd {
     @Override
     public void doRedo(RichTextAreaViewModel viewModel) {
         int caretPosition = viewModel.getCaretPosition();
+        boolean afterTable = "\n".equals(content) && caretPosition == viewModel.getTextLength()
+                && viewModel.getParagraphWithCaret().map(p -> p.getDecoration().hasTableDecoration()).orElse(false);
         // 1. Insert
         if (!content.isEmpty()) {
             viewModel.insert(content);
         }
 
-        // move caret back to paragraph with table
-        viewModel.setCaretPosition(caretPosition + (content.length() > 1 && content.startsWith("\n") ? 1 : 0));
+        // Appending a line feed creates a plain paragraph after the table.
+        viewModel.setCaretPosition(caretPosition + (afterTable || content.length() > 1 && content.startsWith("\n") ? 1 : 0));
 
         // 2. Decorate
         if (decoration instanceof ParagraphDecoration) {

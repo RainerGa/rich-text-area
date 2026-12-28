@@ -490,7 +490,10 @@ public class DocumentView extends Pane {
         if (editor == null || !editor.isFocused()) {
             return;
         }
-        if (!pressed && isPrintableCharacter(event)) {
+        // The skin handles Tab as navigation and replaces a selected cell on typing.
+        // Inserting KEY_TYPED directly would insert an extra tab in the new cell.
+        if (!pressed && isPrintableCharacter(event) && (viewModel == null ||
+                viewModel.getParagraphWithCaret().filter(p -> p.getDecoration().hasTableDecoration()).isEmpty())) {
             editor.getActionFactory().insertText(event.getCharacter()).execute(new ActionEvent());
             event.consume();
             return;
@@ -740,6 +743,14 @@ public class DocumentView extends Pane {
     private List<Line> measureLineRange(Paragraph paragraph, double contentWidth, int measurementStart) {
         List<Line> lines = new ArrayList<>();
         ParagraphDecoration decoration = paragraph.getDecoration();
+        if (decoration.hasTableDecoration()) {
+            // A table is one grid. Measuring it as running text would split the
+            // paragraph at arbitrary offsets and draw the grid on every fragment.
+            ParagraphTile grid = createTile(paragraph, paragraph.getStart(), paragraph.getEnd());
+            double height = Math.max(1, grid.prefHeight(contentWidth));
+            grid.setParagraph(null, null, null, null);
+            return List.of(new Line(paragraph.getStart(), paragraph.getEnd(), height));
+        }
         double lineSpacing = decoration.getSpacing();
         double topInset = measurementStart == paragraph.getStart() ? decoration.getTopInset() : 0;
         double bottomInset = decoration.getBottomInset();
@@ -880,14 +891,11 @@ public class DocumentView extends Pane {
         Pane contentArea = page.getContentArea();
         contentArea.getChildren().clear();
         for (PageFragment fragment : pageLayout.get(index)) {
-            List<Node> fragments = new ArrayList<>();
-            List<Integer> positions = new ArrayList<>();
-            collectFragments(fragment.paragraph, fragment.start, fragment.end, fragments, positions);
-            ParagraphTile tile = new ParagraphTile(skin);
-            tile.observeModelWhileInScene();
-            tile.setParagraphFragment(fragment.paragraph, fragments, positions, List.of(),
-                    fragment.start, fragment.end, fragment.start <= fragment.paragraph.getStart(),
-                    fragment.end >= fragment.paragraph.getEnd());
+            ParagraphTile tile = createTile(fragment.paragraph, fragment.start, fragment.end);
+            if (fragment.paragraph.getDecoration().hasTableDecoration()) {
+                // The visible tile is a sibling of the editor and cannot inherit its table styles.
+                tile.getStylesheets().add(RichTextArea.class.getResource("rich-text-area.css").toExternalForm());
+            }
             tile.setLayoutX(0);
             tile.setLayoutY(fragment.y);
             tile.setPrefWidth(contentWidth);
@@ -902,33 +910,42 @@ public class DocumentView extends Pane {
         }
     }
 
+    private ParagraphTile createTile(Paragraph paragraph, int start, int end) {
+        List<Node> fragments = new ArrayList<>();
+        List<Integer> positions = new ArrayList<>();
+        if (paragraph.getDecoration().hasTableDecoration()) {
+            RichListCell.collectTableFragments(skin, paragraph, fragments, positions, this::buildImage);
+            fragments = RichListCell.overlayFragments(skin, fragments, paragraph.getStart());
+        } else {
+            collectFragments(paragraph, start, end, fragments, positions);
+        }
+        ParagraphTile tile = new ParagraphTile(skin);
+        tile.observeModelWhileInScene();
+        tile.setParagraphFragment(paragraph, fragments, positions, List.of(),
+                start, end, start <= paragraph.getStart(), end >= paragraph.getEnd());
+        return tile;
+    }
+
+    ParagraphTile tableTile(Paragraph paragraph) {
+        if (paragraph == null || !paragraph.getDecoration().hasTableDecoration()) return null;
+        PageView page = renderedPages.get(pageIndexAtCaret(paragraph.getStart()));
+        if (page == null) return null;
+        for (Node node : page.getContentArea().getChildren()) {
+            if (node instanceof ParagraphTile tile && tile.getRangeStart() == paragraph.getStart()) return tile;
+        }
+        return null;
+    }
+
     /**
      * Collects the rendered nodes for {@code paragraph} limited to the document range
      * {@code [startOffset, endOffset)}.
      */
     private void collectFragments(Paragraph paragraph, int startOffset, int endOffset,
                                   List<Node> fragments, List<Integer> positions) {
-        boolean tableParagraph = paragraph.getDecoration().hasTableDecoration();
-        if (tableParagraph) {
-            positions.add(paragraph.getStart());
-        }
         AtomicInteger pos = new AtomicInteger(paragraph.getStart());
         viewModel.walkFragments((unit, dec) -> {
             int fStart = pos.get();
             int fEnd = fStart + unit.length();
-            if (tableParagraph) {
-                if (dec instanceof TextDecoration && !unit.isEmpty()) {
-                    String text = unitText(unit);
-                    if (text != null && !text.isEmpty()) {
-                        fragments.add(buildText(text, (TextDecoration) dec));
-                    }
-                } else if (dec instanceof ImageDecoration) {
-                    fragments.add(buildImage((ImageDecoration) dec));
-                }
-                pos.addAndGet(unit.length());
-                positions.add(pos.get());
-                return;
-            }
             if (fEnd <= startOffset || fStart >= endOffset) {
                 pos.addAndGet(unit.length());
                 return;

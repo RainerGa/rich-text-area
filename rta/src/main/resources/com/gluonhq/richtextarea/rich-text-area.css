@@ -69,15 +69,18 @@
     /*-fx-padding: 2;*/
 }
 
-.rich-text-area .paragraph-tile > .content-area > HBox > .table {
+.rich-text-area .paragraph-tile > .content-area > HBox > .table,
+.document-view .page-view .paragraph-tile > .content-area > HBox > .table {
     -fx-grid-lines-visible: true;
 }
 
-.rich-text-area .caret {
+.rich-text-area .caret,
+.document-view .page-view .table .caret {
     -fx-stroke: rgba(71, 145, 245, 0.9);
 }
 
-.rich-text-area .selection {
+.rich-text-area .selection,
+.document-view .page-view .table .selection {
     -fx-stroke: transparent;
     -fx-fill: rgba(71, 145, 245, 0.3);
 }

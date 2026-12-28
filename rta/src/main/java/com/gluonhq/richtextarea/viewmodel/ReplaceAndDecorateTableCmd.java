@@ -27,64 +27,75 @@
  */
 package com.gluonhq.richtextarea.viewmodel;
 
-import com.gluonhq.richtextarea.model.Decoration;
+import com.gluonhq.richtextarea.model.Paragraph;
 import com.gluonhq.richtextarea.model.ParagraphDecoration;
+import com.gluonhq.richtextarea.model.TextBuffer;
 
-import java.util.Objects;
+import java.util.List;
 
-class ReplaceAndDecorateTableCmd extends AbstractEditCmd {
+/** A single undo step for table edits and optional paragraph formatting. Positions use internal units. */
+final class ReplaceAndDecorateTableCmd extends AbstractEditCmd {
 
-    private final int caretOffset;
-    private final int length;
-    private final String content;
-    private final Decoration decoration;
+    record Edit(int start, int removed, String inserted) {
+        static Edit insert(int start, String text) {
+            return new Edit(start, 0, text);
+        }
 
-    public ReplaceAndDecorateTableCmd(int caretOffset, int length, String content, Decoration decoration) {
-        this.caretOffset = caretOffset;
-        this.length = length;
-        this.content = content;
+        static Edit delete(int start, int end) {
+            return new Edit(start, end - start, "");
+        }
+    }
+
+    private final List<Edit> edits;
+    private final int resultCaret;
+    private final ParagraphDecoration decoration;
+    private int operations;
+
+    ReplaceAndDecorateTableCmd(List<Edit> edits, int resultCaret, ParagraphDecoration decoration) {
+        this.edits = List.copyOf(edits);
+        this.resultCaret = resultCaret;
         this.decoration = decoration;
     }
 
     @Override
-    public void doRedo(RichTextAreaViewModel viewModel) {
-        // 1. Remove
-        Objects.requireNonNull(viewModel);
-        viewModel.remove(caretOffset, length);
-
-        // 2. Insert
-        int caretPosition = viewModel.getCaretPosition();
-        if (!content.isEmpty()) {
-            viewModel.insert(content);
-        }
-
-        // move caret back to paragraph with table
-        viewModel.setCaretPosition(caretPosition + (content.length() > 1 && content.startsWith("\n") ? 1 : 0));
-
-        // 3. Decorate
-        if (decoration instanceof ParagraphDecoration) {
-            Objects.requireNonNull(viewModel).decorate(decoration);
+    public void doRedo(RichTextAreaViewModel model) {
+        TextBuffer buffer = model.getTextBuffer();
+        model.clearSelection();
+        model.setCaretPosition(-1);
+        operations = 0;
+        try {
+            // Edit from the end so positions remain valid. Untouched text, images
+            // and character styles stay in their original pieces.
+            for (Edit edit : edits.reversed()) {
+                if (edit.removed() > 0) {
+                    buffer.delete(edit.start(), edit.removed());
+                    operations++;
+                }
+                if (!edit.inserted().isEmpty()) {
+                    buffer.insert(edit.inserted(), edit.start());
+                    operations++;
+                }
+            }
+            if (decoration != null) {
+                Paragraph paragraph = model.getParagraphList().get(model.getParagraphIndexAt(resultCaret));
+                buffer.decorate(paragraph.getStart(), paragraph.getEnd(), decoration);
+                operations++;
+            }
+            model.setCaretPosition(resultCaret);
+        } catch (RuntimeException failure) {
+            doUndo(model);
+            restoreContext(model);
+            model.attach();
+            throw failure;
         }
     }
 
     @Override
-    public void doUndo(RichTextAreaViewModel viewModel) {
-        // 1. Decorate
-        if (decoration instanceof ParagraphDecoration) {
-            Objects.requireNonNull(viewModel).undoDecoration();
+    public void doUndo(RichTextAreaViewModel model) {
+        model.clearSelection();
+        model.setCaretPosition(-1);
+        for (int i = 0; i < operations; i++) {
+            model.undo();
         }
-        // 2. Insert
-        if (!content.isEmpty()) {
-            viewModel.undo();
-        }
-        // 3- Remove
-        viewModel.undo();
-    }
-
-    @Override
-    public String toString() {
-        return "ReplaceAndDecorateTableCmd[" + super.toString() + ", Remove <" + caretOffset + ", " + length + "]> " +
-                ", Insert: <" + (content != null ? content.replace("\n", "<n>") : "") + "]>" +
-                " <Decorate: [" + decoration + "]>";
     }
 }

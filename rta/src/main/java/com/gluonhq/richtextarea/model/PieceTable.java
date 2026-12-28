@@ -495,8 +495,9 @@ public final class PieceTable extends AbstractTextBuffer {
                 return last.getParagraphDecoration();
         }
         ParagraphDecoration prevDecoration = previousPieceParagraphDecoration(index);
-        if (prevDecoration.hasTableDecoration()) {
-            // remove table decoration from the previous paragraph
+        if (prevDecoration.hasTableDecoration() && caretPosition > 0
+                && getInternalText(caretPosition - 1, caretPosition).equals("\n")) {
+            // Only a terminating newline starts a new paragraph outside the table.
             return ParagraphDecoration.builder().fromDecoration(prevDecoration).tableDecoration(new TableDecoration()).build();
         }
         return prevDecoration;
@@ -982,6 +983,15 @@ class DeleteCmd extends AbstractCommand<PieceTable> {
         });
 
         newPieces = PieceTable.normalize(additions);
+        // An empty final table has no delimiter to carry the paragraph style.
+        // Keep a zero-length run when editing away its last cell contents.
+        if (newPieces.isEmpty() && !additions.isEmpty() && endPosition == pt.getTextLength()
+                && additions.getFirst().getParagraphDecoration() != null
+                && additions.getFirst().getParagraphDecoration().hasTableDecoration()
+                && (pt.getLineFeeds().isEmpty() || pt.getLineFeeds().getLast() < deletePosition)
+                && (deletePosition == 0 || pt.getInternalText(deletePosition - 1, deletePosition).equals("\n"))) {
+            newPieces.add(additions.getFirst());
+        }
         oldPieces = removals;
         if (newPieces.size() > 0 || oldPieces.size() > 0) { // split actually happened
             pieceIndex = startPieceIndex[0];

@@ -29,6 +29,7 @@ package com.gluonhq.richtextarea.viewmodel;
 
 import com.gluonhq.emoji.Emoji;
 import com.gluonhq.richtextarea.Selection;
+import com.gluonhq.richtextarea.model.EmojiUnit;
 import javafx.beans.binding.BooleanBinding;
 
 import java.util.Objects;
@@ -62,8 +63,9 @@ class ActionCmdInsertEmoji implements ActionCmd {
                     // removed last unit
                     newSelection = new Selection(selection.getStart(), selection.getEnd() - 1);
                 }
-                viewModel.getCommandManager().execute(new SelectAndReplaceCmd(
-                        viewModel.getTextBuffer().getInternalSelection(newSelection), content));
+                viewModel.editText(viewModel.getTextBuffer().getInternalSelection(newSelection), new EmojiUnit(content).getText());
+            } else if (viewModel.hasSelection()) {
+                viewModel.editText(null, new EmojiUnit(content).getText());
             } else {
                 viewModel.getCommandManager().execute(new InsertCmd(content));
             }
