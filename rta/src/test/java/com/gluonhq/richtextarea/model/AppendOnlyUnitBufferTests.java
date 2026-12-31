@@ -27,6 +27,8 @@
  */
 package com.gluonhq.richtextarea.model;
 
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -55,5 +57,49 @@ public class AppendOnlyUnitBufferTests {
         }
         int len3 = additionBuffer.unitLengths.length;
         Assertions.assertNotEquals(len, len3);
+    }
+
+
+    @Test void packingOnlyCombinesSingleCharacterTextEditsAndPreservesRewindOffsets() {
+        var buffer = new AppendOnlyUnitBuffer();
+        assertTrue(buffer.getUnitWithRange(0, 0).isEmpty());
+        buffer.appendEdit(new ImageUnit("image"));
+        for (int i = 0; i < 63; i++) buffer.appendEdit(new TextUnit("a"));
+        assertEquals(64, buffer.getUnitList().size());
+        buffer.appendEdit(new TextUnit("b"));
+        assertEquals(2, buffer.getUnitList().size());
+        assertEquals("a".repeat(63) + "b", buffer.internalSlice(1, 65));
+        buffer.rewind(0);
+        assertEquals(65, buffer.length());
+        buffer.rewind(64);
+        assertEquals(1, buffer.length());
+        assertTrue(buffer.getUnitWithRange(-1, 0).isEmpty());
+        var target = new StringBuilder("unchanged");
+        buffer.appendInternalText(target, 1, 1);
+        assertEquals("unchanged", target.toString());
+    }
+
+    @Test void appendingMultipleUnitsPreservesOffsetsAcrossBoundaries() {
+        var buffer = new AppendOnlyUnitBuffer();
+        buffer.append(List.of(new TextUnit("abc"), new TextUnit("def"), new TextUnit("xyz")));
+        assertEquals(9, buffer.length());
+        assertEquals("bcdefx", buffer.internalSlice(1, 7));
+        assertEquals("def", buffer.getUnitWithRange(3, 6).getText());
+        assertThrows(UnsupportedOperationException.class, () -> buffer.insert(new TextUnit("a"), 0));
+        assertThrows(UnsupportedOperationException.class, () -> buffer.remove(0, 3));
+        assertEquals("abcdefxyz", buffer.getText());
+        buffer.rewind(4);
+        assertEquals("abcde", buffer.getText());
+        assertEquals("cde", buffer.internalSlice(2, 5));
+    }
+
+    @Test void mutableBufferIgnoresInvalidRangesAndNullInsertions() {
+        var buffer = new UnitBuffer();
+        buffer.append(List.of(new TextUnit("abc"), new TextUnit("def")));
+        buffer.insert(null, 2);
+        buffer.remove(-1, 4);
+        buffer.remove(0, 7);
+        assertEquals("abcdef", buffer.getText());
+        assertTrue(buffer.toString().contains("abc"));
     }
 }

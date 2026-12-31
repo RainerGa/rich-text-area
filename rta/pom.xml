@@ -23,11 +23,9 @@
         <emoji.version>1.1.0-mardexas-1</emoji.version>
         <test.headless/>
         <test.javafx.version>26-ea+18</test.javafx.version>
-        <!-- Die Testsuite der Bibliothek (TestFX/Monocle) ist nicht Teil des
-             Projekt-Builds; das Projekt bringt eigene UI-Tests mit. -->
+        <!-- Embedding builds skip the library tests by default.
+             Use -Pfork-tests to compile and run the current suite. -->
         <skipTests>true</skipTests>
-        <!-- Also skip compilation: the upstream test sources target a different
-             API revision. Mardexas exercises the fork through editor GUI tests. -->
         <maven.test.skip>true</maven.test.skip>
         <!-- Quell-/Javadoc-Jars nur beim Deployment erzeugen -->
         <maven.source.skip>true</maven.source.skip>
@@ -201,9 +199,8 @@
     </build>
 
     <profiles>
-        <!-- Compatible model regressions plus current-API fork feature tests.
-             Legacy tests for other API revisions need a separate port.
-             GUI contracts run in the pinned Mardexas integration build. -->
+        <!-- Library-owned model, command and JavaFX regressions for the current API.
+             The separate Mardexas build also checks embedding contracts. -->
         <profile>
             <id>fork-tests</id>
             <dependencies>
@@ -218,6 +215,7 @@
                 <skipTests>false</skipTests>
                 <test.forkCount>1</test.forkCount>
                 <maven.test.skip>false</maven.test.skip>
+                <argLine/>
             </properties>
             <build>
                 <plugins>
@@ -229,10 +227,12 @@
                                 <testInclude>com/gluonhq/richtextarea/model/EmojiTextSplitterTest.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/model/DocumentPageFormatTest.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/model/ParagraphDecorationPageBreakTest.java</testInclude>
-                                <testInclude>com/gluonhq/richtextarea/model/ForkFeaturesTest.java</testInclude>
-                                <testInclude>com/gluonhq/richtextarea/model/ForkExtensionTest.java</testInclude>
-                                <testInclude>com/gluonhq/richtextarea/ForkControlTest.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/model/Fork*Test.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/Fork*Test.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/Table*Test.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/undo/CmdManagerTests.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/viewmodel/Fork*Test.java</testInclude>
+                                <testInclude>com/gluonhq/richtextarea/viewmodel/ParagraphTests.java</testInclude>
                                 <testInclude>com/gluonhq/richtextarea/viewmodel/Table*Test.java</testInclude>
                             </testIncludes>
                         </configuration>
@@ -243,7 +243,7 @@
                             <useModulePath>false</useModulePath>
                             <forkCount>${test.forkCount}</forkCount>
                             <reuseForks>false</reuseForks>
-                            <argLine>-Xms64m -Xmx768m -XX:MaxDirectMemorySize=128m -XX:ActiveProcessorCount=2 --enable-native-access=ALL-UNNAMED</argLine>
+                            <argLine>@{argLine} -Xms64m -Xmx768m -XX:MaxDirectMemorySize=128m -XX:ActiveProcessorCount=2 --enable-native-access=ALL-UNNAMED</argLine>
                             <systemPropertyVariables>
                                 <junit.jupiter.execution.parallel.enabled>false</junit.jupiter.execution.parallel.enabled>
                                 <glass.platform>Monocle</glass.platform>
@@ -255,6 +255,44 @@
                                 <rta.config.dir>${project.build.directory}/test-config-${surefire.forkNumber}</rta.config.dir>
                             </systemPropertyVariables>
                         </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <version>0.8.14</version>
+                        <executions>
+                            <execution>
+                                <id>coverage-agent</id>
+                                <goals><goal>prepare-agent</goal></goals>
+                                <configuration>
+                                    <append>true</append>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>coverage-report</id>
+                                <phase>verify</phase>
+                                <goals><goal>report</goal></goals>
+                            </execution>
+                            <execution>
+                                <id>coverage-check</id>
+                                <phase>verify</phase>
+                                <goals><goal>check</goal></goals>
+                                <configuration>
+                                    <rules>
+                                        <rule>
+                                            <element>BUNDLE</element>
+                                            <limits>
+                                                <limit>
+                                                    <counter>LINE</counter>
+                                                    <value>COVEREDRATIO</value>
+                                                    <minimum>0.9000000001</minimum>
+                                                </limit>
+                                            </limits>
+                                        </rule>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                        </executions>
                     </plugin>
                 </plugins>
             </build>

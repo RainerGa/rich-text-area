@@ -28,6 +28,7 @@
 package com.gluonhq.richtextarea.model;
 
 import com.gluonhq.richtextarea.Direction;
+import com.gluonhq.richtextarea.Selection;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,101 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 public class TableTests {
+
+    @Test
+    void diagnosticsShowRowsAndEmojiWithoutChangingTheTable() {
+        var logger = Table.LOGGER;
+        var originalLevel = logger.getLevel();
+        var messages = new java.util.ArrayList<String>();
+        var handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record) {
+                messages.add(record.getMessage());
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(handler);
+        try {
+            for (String ending : List.of("", "\n")) {
+                var buffer = new PieceTable(new Document("😀\u200bB\u200bC\u200bD" + ending)).originalText;
+                var table = new Table(buffer, 7, 2, 2);
+                String original = buffer.getInternalText();
+                logger.setLevel(java.util.logging.Level.INFO);
+                table.printTable();
+                Assertions.assertTrue(messages.isEmpty());
+                logger.setLevel(java.util.logging.Level.FINE);
+                table.printTable();
+                Assertions.assertEquals(List.of("Table:\nⓔ|B|\nC|D]"), messages);
+                Assertions.assertEquals(original, buffer.getInternalText());
+                messages.clear();
+            }
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(originalLevel);
+        }
+    }
+
+    @Test
+    void rowNavigationUsesInternalOffsetsAndPreservesTheColumnAcrossEmptyCells() {
+        var buffer = new PieceTable(new Document("😀\u200b\u200bC\u200bDE\n")).originalText;
+        var table = new Table(buffer, 5, 2, 2);
+        Assertions.assertEquals(List.of(6, 7, 9, 12), table.getTablePositions());
+        Assertions.assertEquals(1, table.getNextRow(6, Direction.DOWN));
+        Assertions.assertEquals(0, table.getNextRow(6, Direction.UP));
+        Assertions.assertEquals(1, table.getNextColumn(6, Direction.FORWARD));
+        Assertions.assertEquals(0, table.getNextColumn(6, Direction.BACK));
+        Assertions.assertEquals(5, table.getCaretAt(7, Direction.UP));
+        Assertions.assertEquals(7, table.getCaretAt(6, Direction.DOWN));
+        Assertions.assertEquals(7, table.getCaretAt(11, Direction.UP));
+        Assertions.assertEquals(12, table.getCaretAt(8, Direction.DOWN));
+        Assertions.assertEquals(3, table.getRowLength(5));
+        Assertions.assertEquals(5, table.getRowLength(10));
+        Assertions.assertEquals(9, table.getCaretAtNextRow(6, Direction.DOWN));
+        Assertions.assertEquals(12, table.getCaretAtNextRow(7, Direction.DOWN));
+        Assertions.assertEquals(6, table.getCaretAtNextRow(9, Direction.UP));
+        Assertions.assertEquals(7, table.getCaretAtNextRow(11, Direction.UP));
+        Assertions.assertEquals(4, table.getCaretAtNextRow(7, Direction.UP));
+        Assertions.assertEquals(13, table.getCaretAtNextRow(11, Direction.DOWN));
+        Assertions.assertTrue(table.isCaretAtEmptyCell(7));
+        Assertions.assertFalse(table.isCaretAtEmptyCell(6));
+        Assertions.assertTrue(table.isCaretAtStartOfCell(8));
+        Assertions.assertFalse(table.isCaretAtStartOfCell(9));
+        Assertions.assertEquals(new Selection(5, 6), table.getCellSelection(6));
+        Assertions.assertEquals(new Selection(10, 12), table.getCellSelection(12));
+        Assertions.assertEquals(List.of(5, 6), table.selectNextCell(7, Direction.BACK));
+        Assertions.assertEquals(List.of(7, 7), table.selectNextCell(8, Direction.BACK));
+        Assertions.assertEquals(List.of(8, 9), table.selectNextCell(10, Direction.BACK));
+        Assertions.assertEquals(List.of(8, 9), table.selectNextCell(7, Direction.FORWARD));
+    }
+
+    @Test
+    void singleCellWithoutNewlineClampsStartAndEndsAtDocumentBoundary() {
+        var table = new Table(new UnitBuffer(new TextUnit("end")), 0, 1, 1);
+        Assertions.assertEquals(0, table.getCaretAtNextRow(0, Direction.UP));
+        Assertions.assertEquals(3, table.getCaretAtNextRow(3, Direction.DOWN));
+        Assertions.assertEquals(List.of(0), table.selectNextCell(0, Direction.BACK));
+        Assertions.assertEquals(List.of(3), table.selectNextCell(3, Direction.FORWARD));
+        Assertions.assertEquals(4, table.getRowLength(3));
+    }
+
+    @Test
+    void widthsMustMatchTheColumnsAndBeFiniteAndPositive() {
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new TableDecoration(1, 2, null, new double[] {1}));
+        for (double width : new double[] {0, -1, Double.NaN, Double.POSITIVE_INFINITY}) {
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> new TableDecoration(1, 2, null, new double[] {1, width}));
+        }
+        var original = new TableDecoration(1, 2, null, new double[] {1, 3});
+        var equal = new TableDecoration(1, 2, null, new double[] {1, 3});
+        Assertions.assertEquals(original, equal);
+        Assertions.assertEquals(original.hashCode(), equal.hashCode());
+        Assertions.assertNotEquals(original, new TableDecoration(1, 2, null, new double[] {3, 1}));
+        Assertions.assertNotEquals(original, new TableDecoration(2, 2));
+        Assertions.assertNotEquals(original, new TableDecoration(1, 1));
+        Assertions.assertNotEquals(original, null);
+        Assertions.assertNotEquals(original, "table");
+    }
 
     private static final TableDecoration tableDecoration = new TableDecoration(1, 3);
     private static final Document FACE_MODEL = new Document(
@@ -67,6 +163,69 @@ public class TableTests {
         Assertions.assertEquals(FACE_MODEL_WITH_EMOJI.getText(), pt.getText());
         Table table = new Table(pt.originalText, 0, 1, 4);
         Assertions.assertEquals(pt.getTextLength() - 1, table.getTableTextLength()); // 21
+    }
+
+    @Test
+    void insertingAtEitherSideOfEachColumnPreservesEveryRowAtNonzeroOffsets() {
+        for (String ending : List.of("", "\n")) {
+            String text = "😀\u200bB\u200bC\u200bD\u200b\u200bF\u200bG\u200bH\u200bI" + ending;
+            var buffer = new PieceTable(new Document(text)).originalText;
+            var table = new Table(buffer, 17, 3, 3);
+            var expected = List.of(
+                    "|😀|B|C||D||F||G|H|I",
+                    "😀||B|C|D|||F|G||H|I",
+                    "😀|B||C|D|||F|G|H||I",
+                    "😀|B|C||D||F||G|H|I|");
+            for (int cell = 0; cell < 9; cell++) {
+                int caret = table.getTablePositions().get(cell);
+                int column = cell % 3;
+                Assertions.assertEquals(expected.get(column).replace('|', '\u200b'),
+                        table.addColumnAndGetTableText(caret, Direction.BACK).getText());
+                Assertions.assertEquals(expected.get(column + 1).replace('|', '\u200b'),
+                        table.addColumnAndGetTableText(caret, Direction.FORWARD).getText());
+                Assertions.assertEquals(text, buffer.getText());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.TestFactory
+    java.util.stream.Stream<org.junit.jupiter.api.DynamicTest> insertedColumnsCanBeRemovedFromAnyRow() {
+        var grids = List.of("😀|A|B|C|D|😀", "|A||B||", "A|😀|C|D|😀|F", "😀|😀|😀|😀|😀|😀");
+        return grids.stream().flatMap(grid -> java.util.stream.Stream.of("", "\n").flatMap(ending ->
+                java.util.stream.IntStream.range(0, 6).boxed().flatMap(cell ->
+                        java.util.stream.Stream.of(Direction.BACK, Direction.FORWARD).map(direction ->
+                                org.junit.jupiter.api.DynamicTest.dynamicTest(grid + " " + cell + " " + direction
+                                        + (ending.isEmpty() ? " EOF" : " LF"),
+                                        () -> assertColumnRoundTrip(grid, ending, cell, direction))))));
+    }
+
+    private static void assertColumnRoundTrip(String grid, String ending, int cell, Direction direction) {
+        String text = grid.replace('|', '\u200b');
+        var buffer = new PieceTable(new Document(text + ending)).originalText;
+        int offset = 13;
+        var table = new Table(buffer, offset, 2, 3);
+        int caret = table.getTablePositions().get(cell);
+        int column = cell % 3 + (direction == Direction.FORWARD ? 1 : 0);
+        var added = table.addColumnAndGetTableText(caret, direction);
+        var expected = new java.util.ArrayList<>(List.of(grid.split("\\|", -1)));
+        expected.add(3 + column, "");
+        expected.add(column, "");
+        Assertions.assertEquals(String.join("\u200b", expected), added.getText());
+        var expanded = new Table(added, offset, 2, 4);
+        int target = expanded.getTablePositions().get(cell / 3 * 4 + column);
+        Assertions.assertTrue(expanded.isCaretAtEmptyCell(target));
+        Assertions.assertEquals(text, expanded.removeColumnAndGetText(target).getText());
+        Assertions.assertEquals(text + ending, buffer.getText());
+    }
+
+    @Test
+    void removingAColumnHandlesAnEmptyBufferAndAnEmojiAsTheLastUnit() {
+        var single = new Table(new UnitBuffer(new TextUnit("A")), 4, 1, 1);
+        Assertions.assertEquals("", single.removeColumnAndGetText(4).getText());
+        var buffer = new PieceTable(new Document("A\u200b😀")).originalText;
+        var table = new Table(buffer, 4, 1, 2);
+        Assertions.assertEquals("😀", table.removeColumnAndGetText(4).getText());
+        Assertions.assertEquals("A\u200b😀", buffer.getText());
     }
 
     @Test

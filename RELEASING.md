@@ -21,13 +21,18 @@ python3 scripts/release_bundle.py --emoji integration/emoji-noto
 Do not initialize the integration checkout's submodule: the editor must use the
 newly installed library rather than rebuild its older pinned revision.
 
-The `fork-tests` profile runs compatible buffer/table/emoji/serialization tests
-and current-API feature regressions. The default build retains the existing
-test-skip settings for embedding in Mardexas. Legacy GUI tests and the old
-Field/Style/StyleRegistry/PageFormat test classes target APIs this implementation
-does not expose and still require porting; they are not claimed as passing.
-The pinned editor suite supplies current GUI, caret, selection, undo/redo,
-table and page-layout contracts on Linux and Windows.
+The `fork-tests` profile runs model, command, table and JavaFX regressions for
+the current API. The default build skips tests for embedding in Mardexas.
+The compiler includes the compatible upstream tests and the fork's current
+regressions. Older GUI and model tests for other API revisions remain outside
+the profile. The pinned editor suite checks the integration separately.
+
+Run `mvn -B -ntp -f rta/pom.xml -Pfork-tests clean verify` for a fresh library
+measurement. JaCoCo combines all test forks and requires more than 90% line
+coverage across the entire `rta` module. Open `rta/target/site/jacoco/index.html`
+for line and branch coverage and `rta/target/surefire-reports/` for test results.
+The library report includes both unit and JavaFX tests. The examples and the
+separate editor suite are outside its scope. CI retains both reports per OS.
 
 Library-owned GUI tests use one fresh JVM per class, with 64 MiB initial heap,
 768 MiB maximum heap, 128 MiB direct memory and two visible processors. JUnit

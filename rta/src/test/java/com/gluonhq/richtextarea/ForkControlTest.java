@@ -1,16 +1,46 @@
 /* Copyright (C) 2026 Rainer Garbotz. SPDX-License-Identifier: GPL-3.0-or-later */
 package com.gluonhq.richtextarea;
 
+import javafx.scene.text.FontPosture;
+import javafx.scene.control.Menu;
+import javafx.scene.input.ContextMenuEvent;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
+import javafx.scene.image.WritableImage;
+import javafx.scene.layout.HBox;
+import com.gluonhq.richtextarea.action.Action;
+import com.gluonhq.richtextarea.action.ActionFactory;
+import com.gluonhq.richtextarea.action.TextDecorateAction;
+import com.gluonhq.richtextarea.action.ParagraphDecorateAction;
+import java.util.function.Function;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.event.ActionEvent;
+import javafx.scene.control.IndexRange;
+import javafx.scene.control.Label;
+import javafx.scene.shape.Circle;
+import javafx.scene.shape.LineTo;
+import javafx.scene.shape.MoveTo;
+import javafx.scene.shape.PathElement;
+import javafx.scene.shape.Rectangle;
+import javafx.scene.text.Font;
+import javafx.scene.text.FontWeight;
+import javafx.scene.text.Text;
+import javafx.scene.text.TextAlignment;
 import com.gluonhq.richtextarea.model.*;
 import com.gluonhq.richtextarea.viewmodel.ActionCmdFactory;
+import com.gluonhq.richtextarea.viewmodel.RichTextAreaViewModel;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import javafx.application.Platform;
+import javafx.geometry.Point2D;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseDragEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.StackPane;
@@ -505,6 +535,1189 @@ class ForkControlTest {
         fx(() -> {
             var model = skin().getViewModel(); assertTrue(model.getTextBuffer().getText().contains("accepted"));
             assertTrue(model.undoImmediately()); assertFalse(model.getTextBuffer().getText().contains("accepted"));
+        });
+    }
+
+
+    private void runAction(Function<ActionFactory, Action> command) throws Exception {
+        fx(() -> command.apply(control.getActionFactory()).execute(new ActionEvent()));
+        fx(() -> { });
+    }
+
+    private void openWithAction(String text) throws Exception {
+        runAction(actions -> actions.open(new Document(text)));
+        fx(() -> assertEquals(text, control.getDocument().getText()));
+    }
+
+    @Test void publicActionsTrackSelectionHistoryAndSavedContent() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var actions = control.getActionFactory();
+            assertSame(actions.undo(), actions.undo());
+            assertSame(actions.redo(), actions.redo());
+            assertSame(actions.copy(), actions.copy());
+            assertSame(actions.cut(), actions.cut());
+            assertSame(actions.paste(), actions.paste());
+            assertSame(actions.selectAll(), actions.selectAll());
+            assertSame(actions.selectNone(), actions.selectNone());
+            assertSame(actions.save(), actions.save());
+            assertSame(actions.newDocument(), actions.newDocument());
+            assertTrue(actions.undo().disabledProperty().get());
+            assertTrue(actions.redo().disabledProperty().get());
+            assertTrue(actions.copy().disabledProperty().get());
+            assertTrue(actions.save().disabledProperty().get());
+            assertFalse(control.isModified());
+            assertEquals(3, control.getTextLength());
+            assertEquals(3, control.textLengthProperty().get());
+        });
+        runAction(ActionFactory::selectAll);
+        fx(() -> {
+            var actions = control.getActionFactory();
+            assertEquals(new Selection(0, 3), control.getSelection());
+            assertEquals(control.getSelection(), control.selectionProperty().get());
+            assertFalse(actions.copy().disabledProperty().get());
+            assertFalse(actions.cut().disabledProperty().get());
+            control.setEditable(false);
+            assertTrue(actions.cut().disabledProperty().get());
+            assertTrue(actions.insertText("x").disabledProperty().get());
+        });
+        runAction(actions -> actions.insertText("read-only"));
+        fx(() -> {
+            assertEquals("abc", skin().getViewModel().getTextBuffer().getText());
+            control.setEditable(true);
+        });
+        runAction(ActionFactory::selectNone);
+        runAction(actions -> actions.insertText("x"));
+        fx(() -> {
+            assertFalse(control.getSelection().isDefined());
+            assertTrue(control.isModified());
+            assertTrue(control.modifiedProperty().get());
+            assertEquals("abc", control.getDocument().getText());
+            assertFalse(control.getActionFactory().undo().disabledProperty().get());
+            assertFalse(control.getActionFactory().save().disabledProperty().get());
+        });
+        runAction(ActionFactory::save);
+        fx(() -> {
+            assertEquals("xabc", control.getDocument().getText());
+            assertTrue(control.getActionFactory().save().disabledProperty().get());
+            assertFalse(control.isModified());
+        });
+        runAction(ActionFactory::undo);
+        fx(() -> {
+            assertTrue(control.isModified());
+            assertFalse(control.getActionFactory().redo().disabledProperty().get());
+            assertEquals("abc", skin().getViewModel().getTextBuffer().getText());
+        });
+        runAction(ActionFactory::redo);
+        fx(() -> {
+            assertFalse(control.isModified());
+            control.setAutoSave(true);
+            assertTrue(control.isAutoSave());
+        });
+        runAction(actions -> actions.insertText("y"));
+        fx(() -> {
+            assertEquals("xyabc", control.getDocument().getText());
+            assertFalse(control.isModified());
+        });
+        runAction(ActionFactory::newDocument);
+        fx(() -> {
+            assertEquals("", control.getDocument().getText());
+            assertEquals(0, control.getTextLength());
+            assertEquals(0, skin().getViewModel().getUndoStackSize());
+            assertFalse(control.isModified());
+            assertTrue(control.getActionFactory().selectAll().disabledProperty().get());
+            assertTrue(control.getActionFactory().selectNone().disabledProperty().get());
+        });
+        openWithAction("new");
+        fx(() -> {
+            assertFalse(control.getActionFactory().selectAll().disabledProperty().get());
+            assertFalse(control.getActionFactory().selectNone().disabledProperty().get());
+        });
+    }
+
+    @Test void actionsQueuedBeforeSkinInstallationRunOnceWhenTheControlIsReady() throws Exception {
+        fx(() -> {
+            var next = new RichTextArea();
+            var insert = next.getActionFactory().insertText("queued");
+            insert.execute(new ActionEvent());
+            assertNull(next.getSkin());
+            assertEquals(0, next.getTextLength());
+            skin().dispose();
+            control = next;
+            ((StackPane) stage.getScene().getRoot()).getChildren().setAll(next);
+            next.applyCss();
+            next.layout();
+        });
+        fx(() -> {
+            assertEquals("queued", skin().getViewModel().getTextBuffer().getText());
+            assertEquals(1, skin().getViewModel().getUndoStackSize());
+            assertEquals(6, control.getCaretPosition());
+        });
+    }
+
+    @Test void publicInsertionActionsRespectExportedRangesAndCharacterBoundaries() throws Exception {
+        openWithAction("ab");
+        var emoji = ((EmojiUnit) UnitBuffer.convertTextToUnits("😀").getUnitList().getFirst()).getEmoji();
+        runAction(actions -> actions.insertEmoji(emoji));
+        fx(() -> assertEquals("😀ab", skin().getViewModel().getTextBuffer().getText()));
+        runAction(actions -> actions.selectAndInsertText(new Selection(0, 2), "X"));
+        fx(() -> assertEquals("Xab", skin().getViewModel().getTextBuffer().getText()));
+        runAction(actions -> actions.selectAndInsertEmoji(new Selection(1, 3), emoji));
+        fx(() -> assertEquals("X😀", skin().getViewModel().getTextBuffer().getText()));
+        runAction(actions -> actions.selectAndInsertBlock(new Selection(1, 3), new Block("@tag")));
+        fx(() -> assertEquals("X\uFEFF@tag\uFEFF", skin().getViewModel().getTextBuffer().getText()));
+        runAction(actions -> actions.insertBlock(new Block("#next")));
+        fx(() -> {
+            assertEquals("X\uFEFF@tag\uFEFF\uFEFF#next\uFEFF", skin().getViewModel().getTextBuffer().getText());
+            assertEquals(3, control.getTextLength());
+        });
+    }
+
+    @Test void publicFormattingActionsPreserveTextAndParagraphStructure() throws Exception {
+        openWithAction("*word");
+        fx(() -> skin().getViewModel().setCaretPosition(5));
+        runAction(actions -> actions.insertText("*"));
+        var bold = TextDecoration.builder().presets().fontWeight(FontWeight.BOLD).build();
+        runAction(actions -> actions.removeExtremesAndDecorate(new Selection(0, 6), bold));
+        fx(() -> {
+            assertEquals("word", skin().getViewModel().getTextBuffer().getText());
+            assertEquals(bold, skin().getViewModel().getTextBuffer().getDecorationAtCaret(1));
+        });
+        var underlined = TextDecoration.builder().presets().underline(true).build();
+        runAction(actions -> actions.selectAndDecorate(new Selection(0, 4), underlined));
+        fx(() -> assertTrue(((TextDecoration) skin().getViewModel().getTextBuffer().getDecorationAtCaret(1)).isUnderline()));
+        runAction(ActionFactory::selectAll);
+        var field = new Fields.VariableField("name", "word");
+        runAction(actions -> actions.insertField(field));
+        fx(() -> {
+            var decoration = skin().getViewModel().getTextBuffer().getDecorationAtCaret(1);
+            assertSame(field, assertInstanceOf(FieldDecoration.class, decoration).getField());
+        });
+        runAction(ActionFactory::selectNone);
+        runAction(ActionFactory::insertPageBreak);
+        fx(() -> assertTrue(skin().getViewModel().getTextBuffer().getParagraphDecorationAtCaret(0).isPageBreakBefore()));
+        runAction(ActionFactory::newDocument);
+        fx(() -> control.setTableAllowed(false));
+        runAction(actions -> actions.insertTable(new TableDecoration(2, 2)));
+        fx(() -> {
+            assertEquals(0, control.getTextLength());
+            control.setTableAllowed(true);
+        });
+        runAction(actions -> actions.insertTable(new TableDecoration(2, 2)));
+        fx(() -> {
+            var table = skin().getViewModel().getParagraphWithCaret().orElseThrow().getDecoration().getTableDecoration();
+            assertEquals(2, table.getColumns());
+            assertEquals(2, table.getRows());
+        });
+    }
+
+    @Test void styleActionsMirrorCaretFormattingAndApplyChangesToTheSelection() throws Exception {
+        openWithAction("sample");
+        var weight = new SimpleObjectProperty<FontWeight>();
+        var alignment = new SimpleObjectProperty<TextAlignment>();
+        fx(() -> {
+            new TextDecorateAction<>(control, weight, TextDecoration::getFontWeight,
+                    (builder, value) -> builder.fontWeight(value).build());
+            new ParagraphDecorateAction<>(control, alignment, ParagraphDecoration::getAlignment,
+                    (builder, value) -> builder.alignment(value).build());
+            var model = skin().getViewModel();
+            model.setDecorationAtCaret(TextDecoration.builder().presets().fontWeight(FontWeight.BOLD).build());
+            model.setDecorationAtParagraph(ParagraphDecoration.builder().presets().alignment(TextAlignment.RIGHT).build());
+            assertEquals(FontWeight.BOLD, weight.get());
+            assertEquals(TextAlignment.RIGHT, alignment.get());
+            model.setSelection(new Selection(0, 6));
+            weight.set(FontWeight.SEMI_BOLD);
+            alignment.set(TextAlignment.CENTER);
+        });
+        fx(() -> {
+            var buffer = skin().getViewModel().getTextBuffer();
+            assertEquals(FontWeight.SEMI_BOLD, ((TextDecoration) buffer.getDecorationAtCaret(1)).getFontWeight());
+            assertEquals(TextAlignment.CENTER, buffer.getParagraphDecorationAtCaret(0).getAlignment());
+            assertEquals(2, skin().getViewModel().getUndoStackSize());
+        });
+    }
+
+    @Test void controlPropertiesExposeCurrentCaretPromptAndConfiguration() throws Exception {
+        fx(() -> {
+            var model = skin().getViewModel();
+            control.setPromptText("Enter\ntext");
+            assertEquals("Entertext", control.getPromptText());
+            assertEquals("Entertext", control.promptTextProperty().get());
+            control.setPromptText(null);
+            assertNull(control.getPromptText());
+            var registry = StyleRegistry.createDefault();
+            control.setStyleRegistry(registry);
+            assertSame(registry, control.getStyleRegistry());
+            assertSame(registry, control.styleRegistryProperty().get());
+            control.setParagraphGraphicFactory((indent, type) -> new Text("•"));
+            assertSame(control.getParagraphGraphicFactory(), control.paragraphGraphicFactoryProperty().get());
+            control.setLinkCallbackFactory(node -> url -> { });
+            assertSame(control.getLinkCallbackFactory(), control.linkCallbackFactoryProperty().get());
+            control.setOnAction(event -> { });
+            assertSame(control.getOnAction(), control.onActionProperty().get());
+            control.setSkinTone(control.getSkinTone());
+            model.setCaretPosition(7);
+            assertEquals(7, control.caretPositionProperty().get());
+            assertEquals(control.getCaretOrigin(), control.caretOriginProperty().get());
+            assertEquals(control.getCaretRowColumn(), control.caretRowColumnProperty().get());
+            assertEquals(control.getDecorationAtCaret(), control.decorationAtCaretProperty().get());
+            assertEquals(control.getDecorationAtParagraph(), control.decorationAtParagraphProperty().get());
+            assertEquals(model.getDecorationAtCaret(), control.getDecorationAtCaret());
+            assertEquals(model.getDecorationAtParagraph(), control.getDecorationAtParagraph());
+        });
+    }
+
+    @Test void graphicAndLinkFactoriesRespectNodeTypesAndListIndentation() throws Exception {
+        fx(() -> {
+            var factory = DefaultParagraphGraphicFactory.getFactory();
+            var bullets = ParagraphDecoration.GraphicType.BULLETED_LIST;
+            assertNull(factory.apply(1, null));
+            assertNull(factory.apply(0, bullets));
+            assertNull(factory.apply(1, ParagraphDecoration.GraphicType.NONE));
+            var label = assertInstanceOf(Label.class, factory.apply(1, ParagraphDecoration.GraphicType.NUMBERED_LIST));
+            assertEquals("#.", label.getText());
+            assertTrue(label.getStyleClass().contains("numbered-list-label"));
+            for (int indent = 1; indent <= 5; indent++) {
+                int variant = (indent - 1) % 4 + 1;
+                var shape = factory.apply(indent, bullets);
+                assertTrue(shape.getStyleClass().contains("bulleted-list-shape-" + variant));
+                if (variant < 3) assertInstanceOf(Circle.class, shape);
+                else assertInstanceOf(Rectangle.class, shape);
+            }
+            var links = DefaultLinkCallbackFactory.getFactory();
+            assertNull(links.apply(new StackPane()));
+            var callback = links.apply(new Text("link"));
+            assertNotNull(callback);
+            callback.accept(null);
+            callback.accept("");
+        });
+    }
+
+    @Test void textUtilitiesMeasureGlyphsAndHandleEmptyOrInvalidRanges() throws Exception {
+        fx(() -> {
+            assertFalse(Tools.isIndexRangeValid(Tools.NO_SELECTION));
+            assertTrue(Tools.isIndexRangeValid(new IndexRange(0, 0)));
+            assertEquals("abc", Tools.insertText("ac", 1, "b"));
+            assertEquals("ac", Tools.deleteText("abc", 1, 2));
+            assertEquals("-", Tools.getFirstLetter(null));
+            assertEquals("-", Tools.getFirstLetter(""));
+            assertEquals("A", Tools.getFirstLetter("Alpha"));
+            assertEquals(0, Tools.clamp(0, -1, 4));
+            assertEquals(4, Tools.clamp(0, 5, 4));
+            assertEquals(1, Tools.clamp(0, 1, 4));
+            assertTrue(Tools.isURL("https://example.test/a?x=3"));
+            assertFalse(Tools.isURL("https://example.test/a?x=3."));
+            assertFalse(Tools.isURL(null));
+            assertEquals(TextBuffer.ZERO_WIDTH_TEXT, Tools.noWidthText().getText());
+            assertSame(Tools.noWidthText(), Tools.noWidthText());
+            var font = Font.font(16);
+            double width = Tools.computeStringWidth(font, "A");
+            assertTrue(width > 0);
+            assertTrue(Tools.computeStringWidth(font, "AAAA") > width);
+            assertEquals(width, Tools.computeStringWidth(font, "A"));
+            assertTrue(Tools.computeStringHeight(font, "A\nA") > Tools.computeStringHeight(font, "A"));
+        });
+    }
+
+    @Test void backgroundShapesCompareByBoundsAndFill() throws Exception {
+        fx(() -> {
+            var first = new BackgroundColorPath(new PathElement[] {new MoveTo(1, 2), new LineTo(3, 4)});
+            var same = new BackgroundColorPath(new PathElement[] {new MoveTo(1, 2), new LineTo(3, 4)});
+            first.setFill(Color.RED);
+            same.setFill(Color.RED);
+            assertEquals(first, same);
+            assertEquals(first.hashCode(), same.hashCode());
+            assertEquals(first, first);
+            assertNotEquals(first, null);
+            assertNotEquals(first, new Path());
+            same.setFill(Color.BLUE);
+            assertNotEquals(first, same);
+            var range = new IndexRangeColor(2, 5, Color.RED);
+            assertEquals(2, range.getStart());
+            assertEquals(5, range.getEnd());
+            assertEquals(Color.RED, range.getColor());
+        });
+    }
+
+
+    @Test void clipboardCopyCutAndPastePreserveRichTextAndUndo() throws Exception {
+        openWithAction("abc");
+        var bold = TextDecoration.builder().presets().fontWeight(FontWeight.BOLD).build();
+        runAction(actions -> actions.selectAndDecorate(new Selection(0, 3), bold));
+        runAction(ActionFactory::selectAll);
+        try {
+            runAction(ActionFactory::copy);
+            fx(() -> {
+                var clipboard = Clipboard.getSystemClipboard();
+                assertEquals("abc", clipboard.getString());
+                var document = assertInstanceOf(Document.class, clipboard.getContent(RichTextArea.RTA_DATA_FORMAT));
+                assertEquals(bold, document.getDecorations().getFirst().getDecoration());
+                var model = skin().getViewModel();
+                var disabled = new ActionCmdFactory().pasteDocument(document).getDisabledBinding(model);
+                assertFalse(disabled.get());
+                model.setEditable(false);
+                assertTrue(disabled.get());
+                model.setEditable(true);
+                assertEquals(3, control.getTextLength());
+            });
+            runAction(ActionFactory::cut);
+            fx(() -> assertEquals(0, control.getTextLength()));
+            runAction(ActionFactory::paste);
+            fx(() -> {
+                var buffer = skin().getViewModel().getTextBuffer();
+                assertEquals("abc", buffer.getText());
+                assertEquals(bold, buffer.getDecorationAtCaret(1));
+            });
+            runAction(ActionFactory::undo);
+            fx(() -> assertEquals(0, control.getTextLength()));
+            runAction(ActionFactory::undo);
+            fx(() -> assertEquals("abc", skin().getViewModel().getTextBuffer().getText()));
+        } finally {
+            fx(() -> Clipboard.getSystemClipboard().clear());
+        }
+    }
+
+    @Test void clipboardPasteDistinguishesPlainTextUrlsAndUnaddressableImages() throws Exception {
+        openWithAction("abc");
+        try {
+            fx(() -> {
+                var content = new ClipboardContent();
+                content.putString("X");
+                Clipboard.getSystemClipboard().setContent(content);
+            });
+            runAction(ActionFactory::paste);
+            fx(() -> assertEquals("Xabc", skin().getViewModel().getTextBuffer().getText()));
+            var url = "https://example.test/a";
+            fx(() -> {
+                var content = new ClipboardContent();
+                content.putUrl(url);
+                Clipboard.getSystemClipboard().setContent(content);
+            });
+            runAction(ActionFactory::paste);
+            fx(() -> {
+                var model = skin().getViewModel();
+                assertEquals("X" + url + "abc", model.getTextBuffer().getText());
+                assertEquals(url, ((TextDecoration) model.getTextBuffer().getDecorationAtCaret(2)).getURL());
+                model.setSelection(new Selection(0, 1));
+            });
+            runAction(ActionFactory::paste);
+            fx(() -> {
+                var buffer = skin().getViewModel().getTextBuffer();
+                assertEquals("X" + url + "abc", buffer.getText());
+                assertEquals(url, ((TextDecoration) buffer.getDecorationAtCaret(1)).getURL());
+                var content = new ClipboardContent();
+                content.putImage(new WritableImage(2, 2));
+                Clipboard.getSystemClipboard().setContent(content);
+            });
+            runAction(ActionFactory::paste);
+            fx(() -> {
+                assertEquals("X" + url + "abc", skin().getViewModel().getTextBuffer().getText());
+                Clipboard.getSystemClipboard().clear();
+            });
+            runAction(ActionFactory::paste);
+            fx(() -> assertEquals("X" + url + "abc", skin().getViewModel().getTextBuffer().getText()));
+        } finally {
+            fx(() -> Clipboard.getSystemClipboard().clear());
+        }
+    }
+
+    @Test void copyingAUrlUsesTheUrlClipboardFormat() throws Exception {
+        String url = "https://example.test/a";
+        openWithAction(url);
+        runAction(ActionFactory::selectAll);
+        try {
+            runAction(ActionFactory::copy);
+            fx(() -> {
+                var clipboard = Clipboard.getSystemClipboard();
+                assertEquals(url, clipboard.getUrl());
+                assertEquals(url, clipboard.getString());
+                assertFalse(clipboard.hasContent(RichTextArea.RTA_DATA_FORMAT));
+            });
+        } finally {
+            fx(() -> Clipboard.getSystemClipboard().clear());
+        }
+    }
+
+    @Test void failedOrSupersededPasteTransformLeavesDocumentUntouched() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var model = skin().getViewModel();
+            control.setPasteTransform(text -> { throw new IllegalArgumentException("veto"); });
+            model.pasteText("blocked");
+            control.setPasteTransform(text -> CompletableFuture.failedFuture(new IllegalStateException("veto")));
+            model.pasteText("blocked");
+            control.setPasteTransform(text -> CompletableFuture.completedFuture(null));
+            model.pasteText("blocked");
+            control.setPasteTransform(text -> CompletableFuture.completedFuture("result"));
+            model.pasteText("input");
+            model.setSelection(new Selection(0, 1));
+        });
+        fx(() -> {
+            var model = skin().getViewModel();
+            assertEquals("abc", model.getTextBuffer().getText());
+            assertEquals(0, model.getUndoStackSize());
+            control.setPasteTransform(CompletableFuture::completedFuture);
+            model.pasteText("same");
+        });
+        fx(() -> {
+            assertEquals("samebc", skin().getViewModel().getTextBuffer().getText());
+            assertEquals(1, skin().getViewModel().getUndoStackSize());
+        });
+    }
+
+    private static EditorPresentation.OverlayRange overlay(int start, int end, int priority) {
+        return new EditorPresentation.OverlayRange(start, end, priority, Color.BLUE, Color.WHITE,
+                EditorPresentation.UnderlineStyle.WAVE, false, 1, "note");
+    }
+
+    @Test void presentationLayersTrackDeletionAndDiscardObsoleteGraphics() throws Exception {
+        fx(() -> {
+            var presentation = control.getPresentation();
+            var buffer = skin().getViewModel().getTextBuffer();
+            var tracking = overlay(2, 5, 2);
+            var fixed = overlay(0, 4, 1);
+            presentation.replaceLayer("tracked", true, List.of(tracking));
+            presentation.replaceLayer("fixed", false, List.of(fixed));
+            assertEquals(List.of(fixed, tracking), presentation.ranges(0, 5));
+            assertEquals(List.of(tracking), presentation.ranges(4, 5));
+            presentation.setParagraphGraphic("out", position -> null);
+            assertNull(presentation.graphic(0));
+            presentation.setParagraphGraphic("label", position -> new Label("Pos " + position));
+            var graphic = assertInstanceOf(HBox.class, presentation.graphic(2));
+            assertEquals("Pos 2", assertInstanceOf(Label.class, graphic.getChildren().getFirst()).getText());
+            var revision = presentation.getRevision();
+            buffer.decorate(0, 1, TextDecoration.builder().underline(true).build());
+            assertEquals(revision, presentation.getRevision());
+            buffer.delete(1, 2);
+            assertEquals(List.of(overlay(1, 3, 2)), presentation.ranges(0, 5));
+            assertNull(presentation.graphic(0));
+            buffer.delete(1, 2);
+            assertTrue(presentation.isEmpty());
+            assertTrue(presentation.getRevision() > revision);
+        });
+    }
+
+    @Test void presentationEnforcesRangeAndLayerBudgets() throws Exception {
+        fx(() -> {
+            assertThrows(IllegalArgumentException.class, () -> overlay(-1, 1, 0));
+            assertThrows(IllegalArgumentException.class, () -> overlay(1, 1, 0));
+            assertThrows(IllegalArgumentException.class, () -> new EditorPresentation.OverlayRange(0, 1, 0,
+                    null, null, EditorPresentation.UnderlineStyle.NONE, false, Double.NaN, ""));
+            var presentation = new EditorPresentation(() -> { });
+            var range = overlay(1, 2, 1);
+            assertThrows(IllegalArgumentException.class,
+                    () -> presentation.replaceLayer("overflow", true, Collections.nCopies(1025, range)));
+            for (int i = 0; i < 64; i++) {
+                presentation.replaceLayer("layer" + i, true, List.of(range));
+                presentation.setParagraphGraphic("graphic" + i, start -> null);
+            }
+            assertThrows(IllegalArgumentException.class,
+                    () -> presentation.replaceLayer("overflow", false, List.of(range)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> presentation.setParagraphGraphic("overflow", start -> null));
+            presentation.replaceLayer("layer0", false, List.of(range));
+            presentation.setParagraphGraphic("graphic0", null);
+            presentation.clearLayer("layer0");
+            assertEquals(63, presentation.ranges(0, 2).size());
+            presentation.setParagraphGraphic("overflow", start -> null);
+            assertNull(presentation.graphic(0));
+        });
+    }
+
+
+    @Test void stylesCreatedBeforeSkinInstallationCanBeDetachedWithoutFurtherUpdates() throws Exception {
+        fx(() -> {
+            var next = new RichTextArea();
+            var weight = new SimpleObjectProperty<FontWeight>();
+            var alignment = new SimpleObjectProperty<TextAlignment>();
+            var textAction = new TextDecorateAction<>(next, weight, TextDecoration::getFontWeight,
+                    (builder, value) -> builder.fontWeight(value).build()) {
+                private void detach() { unbind(); }
+            };
+            var paragraphAction = new ParagraphDecorateAction<>(next, alignment, ParagraphDecoration::getAlignment,
+                    (builder, value) -> builder.alignment(value).build()) {
+                private void detach() { unbind(); }
+            };
+            skin().dispose();
+            control = next;
+            ((StackPane) stage.getScene().getRoot()).getChildren().setAll(next);
+            next.applyCss();
+            next.layout();
+            var model = skin().getViewModel();
+            model.setDecorationAtCaret(TextDecoration.builder().presets().fontWeight(FontWeight.BOLD).build());
+            model.setDecorationAtParagraph(ParagraphDecoration.builder().presets().alignment(TextAlignment.RIGHT).build());
+            assertEquals(FontWeight.BOLD, weight.get());
+            assertEquals(TextAlignment.RIGHT, alignment.get());
+            textAction.detach();
+            paragraphAction.detach();
+            model.setDecorationAtCaret(TextDecoration.builder().presets().build());
+            model.setDecorationAtParagraph(ParagraphDecoration.builder().presets().build());
+            assertEquals(FontWeight.BOLD, weight.get());
+            assertEquals(TextAlignment.RIGHT, alignment.get());
+        });
+    }
+
+    @Test void typingStyleIsAppliedToNewCharactersWithoutChangingExistingText() throws Exception {
+        openWithAction("abc");
+        var bold = TextDecoration.builder().presets().fontWeight(FontWeight.BOLD).build();
+        runAction(actions -> actions.decorate(bold));
+        fx(() -> {
+            assertEquals(bold, control.getDecorationAtCaret());
+            assertEquals("abc", skin().getViewModel().getTextBuffer().getText());
+        });
+        runAction(actions -> actions.insertText("x"));
+        fx(() -> {
+            var buffer = skin().getViewModel().getTextBuffer();
+            assertEquals("xabc", buffer.getText());
+            assertEquals(bold, buffer.getDecorationAtCaret(1));
+            assertEquals(FontWeight.NORMAL, ((TextDecoration) buffer.getDecorationAtCaret(2)).getFontWeight());
+        });
+        runAction(ActionFactory::undo);
+        fx(() -> assertEquals("abc", skin().getViewModel().getTextBuffer().getText()));
+    }
+
+    private void press(KeyCode key, boolean shift, boolean shortcut) {
+        control.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", key,
+                shift, shortcut && !Tools.MAC, false, shortcut && Tools.MAC));
+    }
+
+    private void type(String text) {
+        control.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, text, "", KeyCode.UNDEFINED,
+                false, false, false, false));
+    }
+
+    @Test void shortcutsFormatSelectedTextAndReplayHistory() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var model = skin().getViewModel();
+            var buffer = model.getTextBuffer();
+            press(KeyCode.A, false, true);
+            assertEquals(new Selection(0, 3), model.getSelection());
+            press(KeyCode.B, false, true);
+            assertEquals(FontWeight.BOLD, ((TextDecoration) buffer.getDecorationAtCaret(1)).getFontWeight());
+            press(KeyCode.I, false, true);
+            assertEquals(FontPosture.ITALIC, ((TextDecoration) buffer.getDecorationAtCaret(1)).getFontPosture());
+            press(KeyCode.Z, false, true);
+            assertEquals(FontPosture.REGULAR, ((TextDecoration) buffer.getDecorationAtCaret(1)).getFontPosture());
+            press(KeyCode.Z, true, true);
+            assertEquals(FontPosture.ITALIC, ((TextDecoration) buffer.getDecorationAtCaret(1)).getFontPosture());
+            press(KeyCode.A, false, true);
+            type("Z");
+            assertEquals("Z", buffer.getText());
+            assertFalse(model.getSelection().isDefined());
+        });
+    }
+
+    @Test void keyboardFilteringPreservesTextForControlAndShortcutCharacters() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var buffer = skin().getViewModel().getTextBuffer();
+            for (String invalid : List.of("", "\u0000", KeyEvent.CHAR_UNDEFINED, "\uFFFD")) {
+                type(invalid);
+            }
+            control.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, "x", "", KeyCode.UNDEFINED, false, true, false, false));
+            control.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, "x", "", KeyCode.UNDEFINED, false, false, false, true));
+            press(KeyCode.F1, false, false);
+            assertEquals("abc", buffer.getText());
+            type("\t");
+            assertEquals("\tabc", buffer.getText());
+            press(KeyCode.DELETE, false, false);
+            assertEquals("\tbc", buffer.getText());
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals("bc", buffer.getText());
+        });
+    }
+
+    @Test void enterDispatchesAnActionUnlessShiftRequestsALineBreak() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var buffer = skin().getViewModel().getTextBuffer();
+            var actions = new AtomicInteger();
+            control.setOnAction(event -> actions.incrementAndGet());
+            press(KeyCode.ENTER, false, false);
+            assertEquals(1, actions.get());
+            assertEquals("abc", buffer.getText());
+            press(KeyCode.ENTER, true, false);
+            assertEquals(1, actions.get());
+            assertEquals("\nabc", buffer.getText());
+            control.setOnAction(null);
+            press(KeyCode.ENTER, false, false);
+            assertEquals("\n\nabc", buffer.getText());
+        });
+    }
+
+    @Test void listShortcutsChangeIndentationAndRemoveMarkersBeforeText() throws Exception {
+        fx(() -> {
+            var model = skin().getViewModel();
+            var bullets = ParagraphDecoration.GraphicType.BULLETED_LIST;
+            var list = ParagraphDecoration.builder().presets().graphicType(bullets).indentationLevel(2).build();
+            var text = TextDecoration.builder().presets().build();
+            model.openImmediately(new Document("abc", List.of(new DecorationModel(0, 3, text, list)), 0));
+            press(KeyCode.TAB, false, false);
+            assertEquals(3, model.getTextBuffer().getParagraphDecorationAtCaret(0).getIndentationLevel());
+            type("\t");
+            assertEquals("abc", model.getTextBuffer().getText());
+            press(KeyCode.TAB, true, false);
+            assertEquals(2, model.getTextBuffer().getParagraphDecorationAtCaret(0).getIndentationLevel());
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals(ParagraphDecoration.GraphicType.NONE,
+                    model.getTextBuffer().getParagraphDecorationAtCaret(0).getGraphicType());
+            assertEquals(1, model.getTextBuffer().getParagraphDecorationAtCaret(0).getIndentationLevel());
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals(0, model.getTextBuffer().getParagraphDecorationAtCaret(0).getIndentationLevel());
+            assertEquals("abc", model.getTextBuffer().getText());
+            model.openImmediately(new Document("\n", List.of(new DecorationModel(0, 1, text, list)), 0));
+            press(KeyCode.ENTER, false, false);
+            assertEquals(1, model.getTextBuffer().getParagraphDecorationAtCaret(0).getIndentationLevel());
+            press(KeyCode.ENTER, false, false);
+            assertEquals(0, model.getTextBuffer().getParagraphDecorationAtCaret(0).getIndentationLevel());
+            assertEquals("\n", model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void mouseContextMenuHonorsEditabilityAndSelectsAllText() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var model = skin().getViewModel();
+            var menu = skin().contextMenu;
+            assertTrue(menu.getItems().getFirst().isDisable());
+            assertInstanceOf(Menu.class, menu.getItems().getLast());
+            control.setEditable(false);
+            assertEquals(3, menu.getItems().size());
+            try {
+                control.fireEvent(new ContextMenuEvent(ContextMenuEvent.CONTEXT_MENU_REQUESTED,
+                        0, 0, 10, 10, false, null));
+                assertTrue(menu.isShowing());
+                menu.getItems().getLast().fire();
+                assertEquals(new Selection(0, 3), model.getSelection());
+                assertFalse(menu.getItems().getFirst().isDisable());
+            } finally {
+                menu.hide();
+            }
+            control.setEditable(true);
+            assertInstanceOf(Menu.class, menu.getItems().getLast());
+        });
+    }
+
+    @Test void paragraphDisplayModesLeaveContentAndSelectionIntact() throws Exception {
+        fx(() -> {
+            var skin = skin();
+            var model = skin.getViewModel();
+            var original = model.getTextBuffer().getText();
+            model.setCaretPosition(2);
+            model.setSelection(new Selection(1, 2));
+            control.applyCss();
+            control.layout();
+            skin.setTypewriterMode(true);
+            skin.setFocusCurrentParagraph(true);
+            assertTrue(skin.isTypewriterMode());
+            assertTrue(skin.isFocusCurrentParagraph());
+            var cells = control.lookupAll(".list-cell").stream().filter(RichListCell.class::isInstance)
+                    .map(RichListCell.class::cast).filter(cell -> cell.getItem() != null).toList();
+            assertTrue(cells.size() >= 2);
+            for (var cell : cells) {
+                assertEquals(cell.getItem().getStart() == 0 ? 1.0 : 0.35, cell.getOpacity());
+            }
+            skin.setFocusCurrentParagraph(false);
+            skin.setTypewriterMode(false);
+            assertTrue(cells.stream().allMatch(cell -> cell.getOpacity() == 1));
+            skin.setParagraphVisibility(start -> start != 6);
+            assertFalse(skin.getVisibleParagraphStarts().contains(6));
+            skin.revealParagraph(6);
+            assertTrue(skin.getVisibleParagraphStarts().contains(6));
+            assertEquals(original, model.getTextBuffer().getText());
+            assertEquals(new Selection(1, 2), model.getSelection());
+            assertEquals(2, model.getCaretPosition());
+        });
+    }
+
+    @Test void paragraphMeasurementsAndPromptStylesAreAccessibleBeforeScrolling() throws Exception {
+        fx(() -> {
+            var skin = skin();
+            skin.setPromptTextFill(Color.BLUE);
+            assertEquals(Color.BLUE, skin.getPromptTextFill());
+            assertEquals(Color.BLUE, skin.promptTextFillProperty().getValue());
+            assertEquals(0, skin.measureParagraphHeight(null, 0));
+            var heights = skin.getParagraphHeights();
+            assertEquals(skin.getViewModel().getParagraphList().size(), heights.size());
+            assertTrue(heights.stream().allMatch(height -> height > 0));
+            assertEquals(heights, skin.getParagraphHeights());
+            skin.restoreTextFlowPrefWidthBinding();
+        });
+    }
+
+    @Test void tableKeyboardNavigationSkipsSeparatorsAndKeepsEmptyCells() throws Exception {
+        openTable();
+        fx(() -> {
+            var model = skin().getViewModel();
+            int start = BEFORE.length();
+            int second = start + TABLE.indexOf("A");
+            int third = start + TABLE.indexOf("Two");
+            int empty = start + TABLE.indexOf("\u200b\u200b") + 1;
+            model.setCaretPosition(start);
+            press(KeyCode.TAB, false, false);
+            assertEquals(new Selection(second, second + 1), model.getSelection());
+            press(KeyCode.TAB, true, false);
+            assertEquals(new Selection(start, start + 3), model.getSelection());
+            press(KeyCode.TAB, true, false);
+            assertEquals(new Selection(start, start + 3), model.getSelection());
+            model.clearSelection();
+            model.setCaretPosition(third);
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals(third, model.getCaretPosition());
+            press(KeyCode.TAB, false, false);
+            assertEquals(empty, model.getCaretPosition());
+            assertFalse(model.getSelection().isDefined());
+            type("\t");
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals(empty - 1, model.getCaretPosition());
+            press(KeyCode.ENTER, false, false);
+            assertEquals(THIRD_WORD_END, model.getCaretPosition());
+            press(KeyCode.ENTER, true, false);
+            assertEquals(empty - 1, model.getCaretPosition());
+            assertEquals(BEFORE + TABLE + AFTER, model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void tabAfterTheLastCellAddsOneUndoableRow() throws Exception {
+        openTable();
+        fx(() -> {
+            var model = skin().getViewModel();
+            model.setCaretPosition(THIRD_WORD_END + 1);
+            press(KeyCode.TAB, false, false);
+            var paragraph = model.getParagraphList().get(1);
+            assertEquals(4, paragraph.getDecoration().getTableDecoration().getRows());
+            assertEquals(BEFORE + TABLE.stripTrailing() + "\u200b\u200b\n" + AFTER, model.getTextBuffer().getText());
+            press(KeyCode.Z, false, true);
+            assertEquals(BEFORE + TABLE + AFTER, model.getTextBuffer().getText());
+            assertEquals(3, model.getParagraphList().get(1).getDecoration().getTableDecoration().getRows());
+        });
+    }
+
+    @Test void backspaceAtTheParagraphAfterATableReturnsToItsLastCell() throws Exception {
+        openTable();
+        fx(() -> {
+            var model = skin().getViewModel();
+            int after = BEFORE.length() + TABLE.length();
+            model.setCaretPosition(after);
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals(after - 1, model.getCaretPosition());
+            assertEquals(BEFORE + TABLE + AFTER, model.getTextBuffer().getText());
+            press(KeyCode.ENTER, false, false);
+            assertEquals(after, model.getCaretPosition());
+            assertEquals(BEFORE + TABLE + AFTER, model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void immediateHistoryChecksThreadEditabilityAndEmptyStacks() throws Exception {
+        openWithAction("abc");
+        var model = new AtomicReference<RichTextAreaViewModel>();
+        fx(() -> {
+            model.set(skin().getViewModel());
+            assertFalse(model.get().undoImmediately());
+            assertFalse(model.get().redoImmediately());
+            type("Z");
+            control.setEditable(false);
+            assertThrows(IllegalStateException.class, model.get()::undoImmediately);
+            assertThrows(IllegalStateException.class, model.get()::redoImmediately);
+            assertEquals("Zabc", model.get().getTextBuffer().getText());
+            control.setEditable(true);
+            assertTrue(model.get().undoImmediately());
+            assertEquals("abc", model.get().getTextBuffer().getText());
+            assertTrue(model.get().redoImmediately());
+            assertEquals("Zabc", model.get().getTextBuffer().getText());
+            assertFalse(model.get().redoImmediately());
+        });
+        assertThrows(IllegalStateException.class, model.get()::undoImmediately);
+        assertThrows(IllegalStateException.class, model.get()::redoImmediately);
+        assertThrows(IllegalStateException.class, () -> model.get().openImmediately(new Document()));
+    }
+
+    @Test void promptAlignmentFollowsTheCaretOnlyInAnEmptyDocument() throws Exception {
+        openWithAction("");
+        fx(() -> {
+            var skin = skin();
+            var model = skin.getViewModel();
+            control.setPromptText("Enter text");
+            var prompt = assertInstanceOf(Text.class, control.lookup(".prompt"));
+            assertEquals("Enter text", prompt.getText());
+            for (var alignment : List.of(TextAlignment.LEFT, TextAlignment.CENTER, TextAlignment.RIGHT)) {
+                model.setDecorationAtParagraph(ParagraphDecoration.builder().presets().alignment(alignment).build());
+                skin.caretOriginProperty.set(new Point2D(210, 30));
+                assertTrue(prompt.isVisible());
+                double expected = switch (alignment) {
+                    case CENTER -> 210 - prompt.prefWidth(-1) / 2;
+                    case RIGHT -> 210 - prompt.prefWidth(-1);
+                    default -> 210;
+                };
+                assertEquals(expected, prompt.getBoundsInParent().getMinX(), 0.01);
+                assertEquals(30, prompt.getBoundsInParent().getMinY(), 0.01);
+                skin.caretOriginProperty.set(new Point2D(-1, -1));
+                assertFalse(prompt.isVisible());
+            }
+            skin.caretOriginProperty.set(new Point2D(210, 30));
+            assertTrue(prompt.isVisible());
+            type("a");
+            assertFalse(prompt.isVisible());
+        });
+    }
+
+    @Test void keyboardShortcutsCopyCutPasteAndUndoTheSameSelection() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var model = skin().getViewModel();
+            var clipboard = Clipboard.getSystemClipboard();
+            try {
+                press(KeyCode.A, false, true);
+                press(KeyCode.C, false, true);
+                assertEquals("abc", clipboard.getString());
+                assertEquals("abc", model.getTextBuffer().getText());
+                press(KeyCode.X, false, true);
+                assertEquals("", model.getTextBuffer().getText());
+                press(KeyCode.V, false, true);
+                assertEquals("abc", model.getTextBuffer().getText());
+                press(KeyCode.Z, false, true);
+                assertEquals("", model.getTextBuffer().getText());
+                press(KeyCode.Z, false, true);
+                assertEquals("abc", model.getTextBuffer().getText());
+                assertEquals(new Selection(0, 3), model.getSelection());
+                press(KeyCode.BACK_SPACE, false, false);
+                assertEquals("", model.getTextBuffer().getText());
+            } finally {
+                clipboard.clear();
+            }
+        });
+    }
+
+    @Test void horizontalNavigationAndDeletionUseInternalCharacterPositions() throws Exception {
+        openWithAction("A😀B");
+        fx(() -> {
+            var model = skin().getViewModel();
+            press(KeyCode.RIGHT, false, false);
+            assertEquals(1, model.getCaretPosition());
+            press(KeyCode.RIGHT, true, false);
+            assertEquals(2, model.getCaretPosition());
+            assertEquals(3, control.getCaretPosition());
+            assertEquals(new Selection(1, 2), model.getSelection());
+            press(KeyCode.LEFT, true, false);
+            assertEquals(1, model.getCaretPosition());
+            assertFalse(model.getSelection().isDefined());
+            press(KeyCode.DELETE, false, false);
+            assertEquals("AB", model.getTextBuffer().getText());
+            press(KeyCode.Z, false, true);
+            assertEquals("A😀B", model.getTextBuffer().getText());
+            assertEquals(1, model.getCaretPosition());
+        });
+    }
+
+    @Test void annotationOffsetsFollowExportedEmojiEditsThroughUndoAndRedo() throws Exception {
+        openWithAction("abc");
+        fx(() -> {
+            var model = skin().getViewModel();
+            var mark = new DocumentAttributes.Annotation("note", 1, 3, "comment", "bc", Map.of());
+            var attributes = new DocumentAttributes(Map.of("owner", "writer"), List.of(mark));
+            control.setDocumentAttributes(attributes);
+            assertEquals(attributes, model.documentAttributesProperty().get());
+            type("😀");
+            assertEquals(4, model.getTextLength());
+            var moved = control.getDocumentAttributes().annotations().getFirst();
+            assertEquals(3, moved.start());
+            assertEquals(5, moved.end());
+            press(KeyCode.Z, false, true);
+            assertEquals(attributes, control.getDocumentAttributes());
+            press(KeyCode.Z, true, true);
+            assertEquals(moved, control.getDocumentAttributes().annotations().getFirst());
+            press(KeyCode.BACK_SPACE, false, false);
+            assertEquals(attributes, control.getDocumentAttributes());
+            assertEquals("abc", model.getTextBuffer().getText());
+            press(KeyCode.Z, false, true);
+            assertEquals(moved, control.getDocumentAttributes().annotations().getFirst());
+            assertEquals("😀abc", model.getTextBuffer().getText());
+        });
+    }
+
+    private void clickText(TextFlow flow, double x, int count, boolean shift) {
+        double y = flow.getHeight() / 2;
+        var scene = flow.localToScene(x, y);
+        var screen = flow.localToScreen(x, y);
+        flow.fireEvent(new MouseEvent(MouseEvent.MOUSE_PRESSED, scene.getX(), scene.getY(),
+                screen.getX(), screen.getY(), MouseButton.PRIMARY, count, shift, false, false, false,
+                true, false, false, false, false, true, null));
+    }
+
+    @Test void plainTextClicksSelectWordsParagraphsAndExtendFromTheOppositeEndpoint() throws Exception {
+        openWithAction("alpha beta");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var model = skin().getViewModel();
+            var flow = (TextFlow) control.lookup(".text-flow");
+            var bounds = flow.getChildren().getFirst().getBoundsInParent();
+            clickText(flow, bounds.getMinX() + bounds.getWidth() * 0.2, 2, false);
+            assertEquals(new Selection(0, 5), model.getSelection());
+            clickText(flow, bounds.getMinX() + bounds.getWidth() * 0.2, 3, false);
+            assertEquals(new Selection(0, 10), model.getSelection());
+            clickText(flow, bounds.getMinX(), 1, false);
+            assertFalse(model.getSelection().isDefined());
+            assertEquals(0, model.getCaretPosition());
+            clickText(flow, bounds.getMaxX(), 1, true);
+            assertEquals(new Selection(0, 10), model.getSelection());
+            assertEquals(10, model.getCaretPosition());
+            assertEquals("alpha beta", model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void keyboardWordAndLineDeletionUseThePlatformModifiers() throws Exception {
+        openWithAction("one two");
+        fx(() -> {
+            var model = skin().getViewModel();
+            model.setCaretPosition(7);
+            control.applyCss();
+            control.layout();
+            control.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.BACK_SPACE,
+                    false, false, true, false));
+            assertEquals(Tools.MAC ? "one " : "one two", model.getTextBuffer().getText());
+            if (!Tools.MAC) {
+                press(KeyCode.BACK_SPACE, false, true);
+                assertEquals("one ", model.getTextBuffer().getText());
+            }
+            control.layout();
+            press(KeyCode.BACK_SPACE, true, true);
+            assertEquals("", model.getTextBuffer().getText());
+            press(KeyCode.Z, false, true);
+            press(KeyCode.Z, false, true);
+            assertEquals("one two", model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void verticalNavigationSelectsAcrossParagraphBreaksAndStopsAtDocumentEdges() throws Exception {
+        openWithAction("alpha\nbeta\nomega");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var model = skin().getViewModel();
+            press(KeyCode.UP, false, false);
+            assertEquals(0, model.getCaretPosition());
+            model.setCaretPosition(5);
+            press(KeyCode.DOWN, true, false);
+            assertEquals(6, model.getCaretPosition());
+            assertEquals(new Selection(5, 6), model.getSelection());
+        });
+        fx(() -> {
+            var model = skin().getViewModel();
+            press(KeyCode.UP, true, false);
+            assertEquals(5, model.getCaretPosition());
+            assertFalse(model.getSelection().isDefined());
+            model.setCaretPosition(model.getTextLength());
+            press(KeyCode.DOWN, false, false);
+            assertEquals(model.getTextLength(), model.getCaretPosition());
+        });
+    }
+
+    @Test void tableVerticalNavigationStopsAtCellEdgesBeforeLeavingTheTable() throws Exception {
+        openTable();
+        fx(() -> {
+            var model = skin().getViewModel();
+            int first = BEFORE.length();
+            model.setCaretPosition(first + 1);
+            press(KeyCode.UP, false, false);
+            assertEquals(first, model.getCaretPosition());
+            press(KeyCode.UP, false, false);
+            assertEquals(first - 1, model.getCaretPosition());
+            model.setCaretPosition(THIRD_WORD_END - 2);
+            press(KeyCode.DOWN, false, false);
+            assertEquals(THIRD_WORD_END, model.getCaretPosition());
+            press(KeyCode.DOWN, false, false);
+            assertEquals(first + TABLE.length(), model.getCaretPosition());
+            assertEquals(BEFORE + TABLE + AFTER, model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void clicksOnEmptyCellsClearSelectionAndCloseTheContextMenu() throws Exception {
+        openWithAction("alpha");
+        fx(() -> {
+            var skin = skin();
+            var model = skin.getViewModel();
+            var empty = new RichListCell(skin);
+            var click = new MouseEvent(MouseEvent.MOUSE_PRESSED, 0, 0, 0, 0, MouseButton.PRIMARY,
+                    1, false, false, false, false, true, false, false, false, false, true, null);
+            model.setSelection(new Selection(0, 3));
+            try {
+                skin.contextMenu.show(control, 10, 10);
+                assertTrue(skin.contextMenu.isShowing());
+                empty.fireEvent(click);
+                assertFalse(model.getSelection().isDefined());
+                assertFalse(skin.contextMenu.isShowing());
+                empty.fireEvent(click);
+                assertEquals(5, model.getCaretPosition());
+                assertEquals(5, skin.mouseDragStart);
+                skin.anchorIndex = 0;
+                empty.fireEvent(new MouseEvent(MouseEvent.MOUSE_RELEASED, 0, 0, 0, 0,
+                        MouseButton.PRIMARY, 1, false, false, false, false, false, false, false,
+                        false, false, true, null));
+                assertEquals(-1, skin.anchorIndex);
+                assertEquals(-1, skin.mouseDragStart);
+            } finally {
+                skin.contextMenu.hide();
+            }
+        });
+    }
+
+    @Test void dragSelectionContinuesOutsideTheListAndStopsOnRelease() throws Exception {
+        openWithAction("alpha beta");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var skin = skin();
+            var model = skin.getViewModel();
+            var list = control.lookup(".paragraph-list-view");
+            var flow = (TextFlow) control.lookup(".text-flow");
+            var text = flow.getChildren().getFirst().getBoundsInParent();
+            clickText(flow, text.getMaxX(), 1, false);
+            assertEquals(10, model.getCaretPosition());
+            skin.anchorIndex = 0;
+            double y = list.sceneToLocal(flow.localToScene(0, flow.getHeight() / 2)).getY();
+            var scene = list.localToScene(-8, y);
+            var screen = list.localToScreen(-8, y);
+            list.fireEvent(new MouseEvent(MouseEvent.MOUSE_DRAGGED, scene.getX(), scene.getY(),
+                    screen.getX(), screen.getY(), MouseButton.PRIMARY, 1, false, false, false, false,
+                    true, false, false, false, false, true, null));
+            assertEquals(new Selection(0, 10), model.getSelection());
+            assertEquals(0, model.getCaretPosition());
+            flow.fireEvent(new MouseEvent(MouseEvent.MOUSE_RELEASED, scene.getX(), scene.getY(),
+                    screen.getX(), screen.getY(), MouseButton.PRIMARY, 1, false, false, false, false,
+                    false, false, false, false, false, true, null));
+            assertEquals(-1, skin.anchorIndex);
+            assertEquals(-1, skin.mouseDragStart);
+        });
+    }
+
+    @Test void viewportReusesAFlowWhenTheNumberOfPlainTextRunsChanges() throws Exception {
+        fx(() -> {
+            control.enableViewportLayout();
+            var tile = new ParagraphTile(skin());
+            var paragraph = skin().getParagraphs().getFirst();
+            try {
+                tile.setParagraph(paragraph, List.of(new Text("first")), List.of(0), List.of());
+                var flow = (TextFlow) tile.lookup(".text-flow");
+                var left = new Text("fi");
+                var right = new Text("rst");
+                tile.setParagraph(paragraph, List.of(left, right), List.of(0), List.of());
+                assertSame(flow, tile.lookup(".text-flow"));
+                assertEquals(List.of(left, right), flow.getChildren());
+                var replacement = new Text("first");
+                tile.setParagraph(paragraph, List.of(replacement), List.of(0), List.of());
+                assertSame(flow, tile.lookup(".text-flow"));
+                assertEquals(List.of(replacement), flow.getChildren());
+            } finally {
+                tile.setParagraph(null, null, null, null);
+            }
+        });
+    }
+
+    @Test void separatedHighlightsOfTheSameColorShareOneShapeAndDisappearOnUndo() throws Exception {
+        openWithAction("abcde");
+        fx(() -> {
+            var model = skin().getViewModel();
+            var highlight = TextDecoration.builder().background("yellow").build();
+            var commands = new ActionCmdFactory();
+            model.setSelection(new Selection(0, 2));
+            commands.decorate(highlight).apply(model);
+            model.setSelection(new Selection(3, 5));
+            commands.decorate(highlight).apply(model);
+            model.clearSelection();
+            control.applyCss();
+            control.layout();
+        });
+        fx(() -> {
+            var paths = highlightedPaths();
+            assertEquals(1, paths.size());
+            assertFalse(paths.getFirst().getElements().isEmpty());
+            press(KeyCode.Z, false, true);
+            press(KeyCode.Z, false, true);
+            control.layout();
+        });
+        fx(() -> {
+            assertTrue(highlightedPaths().isEmpty());
+            assertEquals("abcde", skin().getViewModel().getTextBuffer().getText());
+        });
+    }
+
+    private List<Path> highlightedPaths() {
+        return control.lookupAll(".text-flow").stream()
+                .flatMap(flow -> flow.getParent().getChildrenUnmodifiable().stream())
+                .filter(Path.class::isInstance)
+                .map(Path.class::cast)
+                .filter(path -> Color.YELLOW.equals(path.getFill()))
+                .toList();
+    }
+
+    @Test void doubleClickOnAnEmptyParagraphLeavesThePreviousWordUnselected() throws Exception {
+        openWithAction("alpha\n\nbeta");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var model = skin().getViewModel();
+            var empty = control.lookupAll(".list-cell").stream()
+                    .filter(RichListCell.class::isInstance)
+                    .map(RichListCell.class::cast)
+                    .filter(cell -> cell.getItem() == model.getParagraphList().get(1))
+                    .findFirst().orElseThrow();
+            var flow = (TextFlow) empty.lookup(".text-flow");
+            model.setSelection(new Selection(0, 5));
+            clickText(flow, 0, 2, false);
+            assertEquals(6, model.getCaretPosition());
+            assertEquals(6, skin().mouseDragStart);
+            assertFalse(model.getSelection().isDefined());
+            type("x");
+            assertEquals("alpha\nx\nbeta", model.getTextBuffer().getText());
+        });
+    }
+
+    @Test void fullDragOverTextSelectsFromThePressedPositionUntilRelease() throws Exception {
+        openWithAction("alpha beta");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var model = skin().getViewModel();
+            var flow = (TextFlow) control.lookup(".text-flow");
+            var bounds = flow.getChildren().getFirst().getBoundsInParent();
+            clickText(flow, bounds.getMinX(), 1, false);
+            assertEquals(0, model.getCaretPosition());
+            double y = flow.getHeight() / 2;
+            var scene = flow.localToScene(bounds.getMaxX(), y);
+            var screen = flow.localToScreen(bounds.getMaxX(), y);
+            var event = new MouseDragEvent(
+                    MouseDragEvent.MOUSE_DRAG_OVER, scene.getX(), scene.getY(),
+                    screen.getX(), screen.getY(), MouseButton.PRIMARY, 1, false, false, false, false,
+                    true, false, false, false, false, null, flow);
+            flow.fireEvent(event);
+            assertFalse(model.getSelection().isDefined());
+            skin().anchorIndex = 0;
+            flow.fireEvent(event);
+            assertEquals(new Selection(0, 10), model.getSelection());
+            assertEquals(10, model.getCaretPosition());
+            flow.fireEvent(new MouseEvent(MouseEvent.MOUSE_RELEASED, scene.getX(), scene.getY(),
+                    screen.getX(), screen.getY(), MouseButton.PRIMARY, 1, false, false, false, false,
+                    false, false, false, false, false, true, null));
+            assertEquals(-1, skin().anchorIndex);
+            assertEquals(new Selection(0, 10), model.getSelection());
+        });
+    }
+
+    @Test void malformedStyleColorsUseReadableFallbacksInRenderingAndMeasurements() throws Exception {
+        fx(() -> {
+            var text = TextDecoration.builder().presets().background("not-a-color")
+                    .foreground("also-not-a-color").build();
+            var paragraph = ParagraphDecoration.builder().presets().build();
+            var model = skin().getViewModel();
+            model.openImmediately(new Document("abc", List.of(new DecorationModel(0, 3, text, paragraph)), 0));
+            control.applyCss();
+            control.layout();
+            var flow = (TextFlow) control.lookup(".text-flow");
+            assertEquals(Color.BLACK, ((Text) flow.getChildren().getFirst()).getFill());
+            assertTrue(skin().measureParagraphHeight(model.getParagraphList().getFirst(), 160) > 0);
+            assertEquals("abc", model.getTextBuffer().getText());
         });
     }
 }

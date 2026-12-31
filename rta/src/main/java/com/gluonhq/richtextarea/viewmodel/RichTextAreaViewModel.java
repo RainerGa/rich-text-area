@@ -132,10 +132,20 @@ public class RichTextAreaViewModel {
     public ObjectProperty<java.util.List<com.gluonhq.richtextarea.model.HeaderFooter>> headersFootersProperty() { return headersFooters; }
     public ObjectProperty<com.gluonhq.richtextarea.model.DocumentAttributes> documentAttributesProperty() { return documentAttributes; }
 
+    // Keep length observers attached across document changes, including cached actions.
+    private final ReadOnlyIntegerWrapper textLengthProperty = new ReadOnlyIntegerWrapper(this, "textLength");
+
     // textBufferProperty
     private final ObjectProperty<TextBuffer> textBufferProperty = new SimpleObjectProperty<>(this, "textBuffer") {
         @Override
         protected void invalidated() {
+            textLengthProperty.unbind();
+            TextBuffer buffer = get();
+            if (buffer == null) {
+                textLengthProperty.set(0);
+            } else {
+                textLengthProperty.bind(buffer.textLengthProperty());
+            }
             // invalidate undo/redo stack
             commandManager.clearStacks();
             undoStackSizeWhenSaved = 0;
@@ -211,7 +221,7 @@ public class RichTextAreaViewModel {
 
     // textLengthProperty
     public final ReadOnlyIntegerProperty textLengthProperty() {
-        return getTextBuffer().textLengthProperty();
+        return textLengthProperty.getReadOnlyProperty();
     }
     public final int getTextLength() {
        return getTextBuffer().getTextLength();

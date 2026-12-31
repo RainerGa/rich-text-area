@@ -69,6 +69,7 @@ jobs:
           overwrite: true
           path: |
             rta/target/surefire-reports/
+            rta/target/site/jacoco/
             integration/editor/target/surefire-reports/
             integration/integration-demos/target/surefire-reports/
           if-no-files-found: warn

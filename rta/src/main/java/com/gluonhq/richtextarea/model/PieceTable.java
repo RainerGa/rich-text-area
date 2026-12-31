@@ -604,6 +604,22 @@ public final class PieceTable extends AbstractTextBuffer {
                 ParagraphDecoration.builder().presets().build() : pieces.get(index > 0 ? index - 1 : 0).getParagraphDecoration();
     }
 
+    // Keep an explicit style for an empty final paragraph without adding empty units
+    // to the append buffer. Both commands retain the previous piece for undo.
+    int replaceFinalStyle(Decoration text, ParagraphDecoration paragraph,
+                          Collection<Piece> oldPieces, Collection<Piece> newPieces) {
+        int index = pieces.size();
+        if (!pieces.isEmpty() && pieces.getLast().length == 0) {
+            oldPieces.add(pieces.removeLast());
+            index--;
+        }
+        Piece style = new Piece(this, Piece.BufferType.ADDITION, additionBuffer.length(), 0, text, paragraph);
+        newPieces.add(style);
+        pieces.add(style);
+        spliceIndex(index, oldPieces.size(), 1);
+        return index;
+    }
+
     @Override
     public String toString() {
         String p = pieces.stream().map(piece -> " - " + piece.toString()).collect(Collectors.joining("\n", "\n", ""));
@@ -1108,6 +1124,9 @@ class TextDecorateCmd extends AbstractCommand<PieceTable> {
             pt.pieces.addAll(pieceIndex, oldPieces);
             pt.spliceIndex(pieceIndex, newPieces.size(), oldPieces.size());
 
+            if (oldPieces.isEmpty()) {
+                pt.fire(new TextBuffer.DecorateEvent(start, end, pt.getDecorationAtCaret(start)));
+            }
             oldPieces.forEach(piece -> {
                 pt.fire(new TextBuffer.DecorateEvent(start, end, piece.decoration));
             });
@@ -1119,19 +1138,9 @@ class TextDecorateCmd extends AbstractCommand<PieceTable> {
         if (start == end && start == pt.getTextLength()) {
             // Preserve the typing style of an explicitly represented empty final paragraph.
             // It needs a real undoable piece, not only the transient caret decoration.
-            ParagraphDecoration paragraph = pt.getParagraphDecorationAtCaret(start);
-            pieceIndex = pt.pieces.size();
             oldPieces = new ArrayList<>();
-            if (!pt.pieces.isEmpty() && pt.pieces.get(pt.pieces.size() - 1).length == 0) {
-                oldPieces.add(pt.pieces.get(--pieceIndex));
-            }
-            // A style-only piece must not add zero-length entries to the append buffer:
-            // its cumulative-position index resolves actual text units at these offsets.
-            newPieces = List.of(new Piece(pt, Piece.BufferType.ADDITION,
-                    pt.additionBuffer.length(), 0, decoration, paragraph));
-            pt.pieces.subList(pieceIndex, pieceIndex + oldPieces.size()).clear();
-            pt.pieces.addAll(pieceIndex, newPieces);
-            pt.spliceIndex(pieceIndex, oldPieces.size(), newPieces.size());
+            newPieces = new ArrayList<>();
+            pieceIndex = pt.replaceFinalStyle(decoration, pt.getParagraphDecorationAtCaret(start), oldPieces, newPieces);
             pt.fire(new TextBuffer.DecorateEvent(start, end, decoration));
             execSuccess = true;
             return;
@@ -1237,8 +1246,11 @@ class ParagraphDecorateCmd extends AbstractCommand<PieceTable> {
             pt.pieces.addAll(pieceIndex, oldPieces);
             pt.spliceIndex(pieceIndex, newPieces.size(), oldPieces.size());
 
+            if (oldPieces.isEmpty()) {
+                pt.fire(new TextBuffer.DecorateEvent(start, end, pt.getParagraphDecorationAtCaret(start)));
+            }
             oldPieces.forEach(piece -> {
-                pt.fire(new TextBuffer.DecorateEvent(start, end, piece.decoration));
+                pt.fire(new TextBuffer.DecorateEvent(start, end, piece.paragraphDecoration));
             });
         }
     }
@@ -1254,24 +1266,27 @@ class ParagraphDecorateCmd extends AbstractCommand<PieceTable> {
             end = pt.getTextLength();
         }
 
+        if (start == end && start == pt.getTextLength()) {
+            oldPieces = new ArrayList<>();
+            newPieces = new ArrayList<>();
+            ParagraphDecoration resolved = paragraphDecoration.normalize(pt.getParagraphDecorationAtCaret(start));
+            pieceIndex = pt.replaceFinalStyle(pt.getDecorationAtCaret(start), resolved, oldPieces, newPieces);
+            pt.fire(new TextBuffer.DecorateEvent(start, end, paragraphDecoration));
+            execSuccess = true;
+            return;
+        }
+
         final int[] startPieceIndex = new int[1];
         final List<Piece> additions = new ArrayList<>(); // start and end pieces
         final List<Piece> removals = new ArrayList<>();
 
         pt.walkRange((piece, pieceIndex, textPosition) -> {
-            int pieceEndPosition = textPosition + piece.length + (start == pt.getTextLength() ? 0 : - 1);
+            int pieceEndPosition = textPosition + piece.length - 1;
             if (start <= pieceEndPosition && (end >= pieceEndPosition || end >= textPosition)) {
                 if (removals.isEmpty()) {
                     startPieceIndex[0] = pieceIndex;
                 }
-                if (start == pt.getTextLength()) {
-                    int offset = start - textPosition;
-                    if (offset > 0) {
-                        additions.add(piece.copy(piece.start, offset));
-                    }
-                    additions.add(piece.copy(start, 0, piece.decoration, paragraphDecoration));
-                    removals.add(piece);
-                } else if (textPosition <= start) {
+                if (textPosition <= start) {
                     int offset = start - textPosition;
                     int length;
                     if (textPosition + piece.length > end) {
@@ -1298,7 +1313,7 @@ class ParagraphDecorateCmd extends AbstractCommand<PieceTable> {
                 }
             }
             return false;
-        }, start == pt.getTextLength() ? start - 1 : start, Math.max(start, end) + 1);
+        }, start, Math.max(start, end) + 1);
 
         newPieces = additions.stream()
                 .filter(Objects::nonNull)
