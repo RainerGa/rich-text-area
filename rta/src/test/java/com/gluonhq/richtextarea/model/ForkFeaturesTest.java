@@ -10,6 +10,78 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Regression contracts for the public API actually shipped by this fork. */
 class ForkFeaturesTest {
+    @Test void sparseTextStylesInheritDefaultsAndExplicitFlagsOverrideThem() {
+        var empty = TextDecoration.builder().build();
+        assertFalse(empty.isUnderline());
+        assertFalse(empty.isStrikethrough());
+        assertEquals("", empty.getCodeLanguage());
+        assertTrue(empty.toString().contains(", -, -]"));
+        assertEquals(TextDecoration.builder().presets().codeLanguage(null).build(), empty.normalize(empty));
+        var base = TextDecoration.builder().presets().underline(true).strikethrough(true)
+                .codeLanguage("java").url("https://example.org").build();
+        assertEquals(base, empty.normalize(base));
+        assertEquals(base.hashCode(), empty.normalize(base).hashCode());
+        var override = TextDecoration.builder().underline(false).strikethrough(false).build().normalize(base);
+        assertFalse(override.isUnderline());
+        assertFalse(override.isStrikethrough());
+        assertEquals("java", override.getCodeLanguage());
+        assertNotEquals(base, override);
+        assertNotEquals(base, TextDecoration.builder().fromDecoration(base).underline(false).build());
+        assertNotEquals(base, TextDecoration.builder().fromDecoration(base).strikethrough(false).build());
+        assertNotEquals(base, TextDecoration.builder().fromDecoration(base).foreground("red").build());
+        assertNotEquals(base, TextDecoration.builder().fromDecoration(base).fontFamily("Serif").build());
+        assertNotEquals(base, TextDecoration.builder().fromDecoration(base).url(null).build());
+        assertNotEquals(base, TextDecoration.builder().fromDecoration(base).codeLanguage("xml").build());
+        for (String invalid : java.util.List.of("java\r", "java\n")) {
+            assertThrows(IllegalArgumentException.class, () -> TextDecoration.builder().codeLanguage(invalid));
+        }
+    }
+
+    @Test void paragraphValueTracksIndividualInsetsNumberingAndTableShape() {
+        var base = ParagraphDecoration.builder().presets().startNumber(7)
+                .pageBreakBefore(true).pageBreakAfter(true).build();
+        var partial = ParagraphDecoration.builder().build();
+        assertEquals(1, partial.getStartNumber());
+        assertFalse(partial.hasTableDecoration());
+        assertEquals(base, partial.normalize(base));
+        assertEquals(base.hashCode(), partial.normalize(base).hashCode());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).topInset(1).build());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).rightInset(1).build());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).bottomInset(1).build());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).leftInset(1).build());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).startNumber(8).build());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).pageBreakBefore(false).build());
+        assertNotEquals(base, ParagraphDecoration.builder().fromDecoration(base).pageBreakAfter(false).build());
+        assertNotEquals(base, null);
+        assertNotEquals(base, "paragraph");
+        assertEquals(7, base.normalize(ParagraphDecoration.builder().presets().build()).getStartNumber());
+        var table = ParagraphDecoration.builder().fromDecoration(base).tableDecoration(new TableDecoration(2, 1)).build();
+        assertTrue(table.hasTableDecoration());
+        assertNotEquals(base, table);
+        assertFalse(ParagraphDecoration.builder().tableDecoration(new TableDecoration(2, 0)).build().hasTableDecoration());
+        var paragraph = new Paragraph(1, 4, base);
+        assertEquals(new Paragraph(1, 4, base), paragraph);
+        assertNotEquals(new Paragraph(2, 4, base), paragraph);
+        assertNotEquals(new Paragraph(1, 4, table), paragraph);
+        assertNotEquals("paragraph", paragraph);
+    }
+
+    @Test void insertionRejectsInvalidCoordinatesAndRangeLookupsDoNotJoinSeparateUnits() {
+        var buffer = new UnitBuffer(java.util.List.of(new TextUnit(""), new TextUnit("ab"), new TextUnit("cd")));
+        buffer.insert(new TextUnit("x"), -1);
+        buffer.insert(new TextUnit("y"), 5);
+        assertEquals("abcd", buffer.getInternalText());
+        assertTrue(buffer.getUnitWithRange(1, 3).isEmpty());
+        assertTrue(buffer.getUnitWithRange(4, 5).isEmpty());
+        buffer.insert(new TextUnit("z"), 1);
+        assertEquals("azbcd", buffer.getInternalText());
+        assertEquals("z", buffer.getUnitWithRange(1, 2).getText());
+        assertFalse(buffer.isEmpty());
+        buffer.getUnitList().clear();
+        assertTrue(buffer.isEmpty());
+        assertEquals(0, buffer.length());
+    }
+
     @Test void indexedRangesMatchLinearSearchAfterPublicListMutations() {
         var buffer = new UnitBuffer(java.util.List.of(new TextUnit(""), new TextUnit("abc"),
                 new TextUnit(""), new ImageUnit("image"), new TextUnit("日本語")));
@@ -41,10 +113,28 @@ class ForkFeaturesTest {
         var buffer = new UnitBuffer(java.util.List.of(dynamic, new TextUnit("tail")));
         assertRanges(buffer);
         value.append("longer"); assertRanges(buffer);
+        buffer.getUnitList().set(0, new TextUnit("fixed"));
+        assertFalse(buffer.hasDynamicUnits());
+        assertRanges(buffer);
+        buffer.getUnitList().set(0, dynamic);
+        assertTrue(buffer.hasDynamicUnits());
+        value.setLength(0);
+        assertRanges(buffer);
         buffer.getUnitList().remove(dynamic); assertRanges(buffer);
         var emoji = new com.gluonhq.emoji.Emoji(); emoji.setUnified("1F600");
         buffer.getUnitList().addFirst(new EmojiUnit(emoji)); assertRanges(buffer);
         emoji.setUnified("--"); assertRanges(buffer);
+    }
+
+    @Test void clearingALargeSublistReindexesTheSurvivingUnits() {
+        var buffer = new UnitBuffer(java.util.Collections.nCopies(2050, new TextUnit("ab")));
+        assertEquals(4100, buffer.length());
+        assertEquals("ab", buffer.getUnitWithRange(4098, 4100).getText());
+        buffer.getUnitList().subList(1, 2049).clear();
+        assertEquals("abab", buffer.getInternalText());
+        assertRanges(buffer);
+        buffer.append(new TextUnit("end"));
+        assertRanges(buffer);
     }
 
     @Test void emojiTextAndRangesTrackMutableSharedMetadata() {

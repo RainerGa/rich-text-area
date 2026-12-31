@@ -27,6 +27,10 @@
  */
 package com.gluonhq.richtextarea.model;
 
+import com.gluonhq.richtextarea.Selection;
+import java.text.CharacterIterator;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
 import javafx.scene.text.FontPosture;
 import javafx.scene.text.FontWeight;
 import org.junit.jupiter.api.Assertions;
@@ -745,4 +749,125 @@ public class PieceTableTests {
                 .anyMatch(piece -> ((TextDecoration) piece.getDecoration()).getFontSize() == defaultFontSize));
     }
 
+
+
+    @Test void iteratorSupportsForwardBackwardAndClonedTraversalAcrossPieces() {
+        var table = new PieceTable(new Document("a\nb"));
+        table.insert("X", 1);
+        var iterator = table.getCharacterIterator();
+        assertEquals('a', iterator.first());
+        assertEquals('X', iterator.next());
+        var copy = (CharacterIterator) iterator.clone();
+        assertEquals(iterator, copy);
+        assertEquals(iterator.hashCode(), copy.hashCode());
+        assertNotEquals(iterator, null);
+        assertNotEquals(iterator, "X");
+        assertEquals('\n', iterator.next());
+        assertEquals('X', copy.current());
+        assertNotEquals(iterator, copy);
+        assertEquals('b', iterator.last());
+        assertEquals(CharacterIterator.DONE, iterator.next());
+        assertEquals(4, iterator.getIndex());
+        assertEquals('b', iterator.previous());
+        assertEquals('a', iterator.setIndex(0));
+        assertEquals(CharacterIterator.DONE, iterator.previous());
+        assertThrows(IllegalArgumentException.class, () -> iterator.setIndex(5));
+        assertThrows(IllegalArgumentException.class, () -> table.charAt(-1));
+        assertThrows(IllegalArgumentException.class, () -> table.charAt(4));
+        assertEquals(CharacterIterator.DONE, new PieceTable(new Document()).getCharacterIterator().last());
+    }
+
+    @Test void invalidRangesAndDecorationsDoNotAlterContent() {
+        var table = new PieceTable(new Document("abc", List.of(), 0));
+        assertEquals("abc", table.getText());
+        assertEquals(Selection.UNDEFINED, table.getInternalSelection(Selection.UNDEFINED));
+        assertThrows(IllegalArgumentException.class, () -> table.getInternalSelection(null));
+        assertThrows(IllegalArgumentException.class, () -> table.getText(-1, 2));
+        assertThrows(IllegalArgumentException.class, () -> table.getText(0, -1));
+        assertThrows(IllegalArgumentException.class, () -> table.getDecorationModelList(3, 4));
+        assertThrows(IllegalArgumentException.class, () -> table.getDecorationModelList(0, -1));
+        assertThrows(IllegalArgumentException.class, () -> table.decorate(0, 1, null));
+        assertThrows(IllegalArgumentException.class, () -> table.decorate(-1, 1, TextDecoration.builder().build()));
+        assertThrows(IllegalArgumentException.class, () -> table.decorate(4, 5, ParagraphDecoration.builder().build()));
+        assertThrows(IllegalArgumentException.class, () -> table.decorate(4, 5, new ImageDecoration("file:///img")));
+        table.insert("", 1);
+        assertEquals("abc", table.getText());
+        assertTrue(table.toString().contains("abc"));
+    }
+
+    @Test void imageAtEndKeepsTheLastCharacterAndCanBeReinsertedAfterUndo() {
+        var table = new PieceTable(new Document("abc"));
+        var image = new ImageDecoration("file:///img");
+        table.decorate(3, 0, image);
+        assertEquals(4, table.getTextLength());
+        assertEquals("abc", table.getText(0, 3));
+        assertEquals(image, table.getDecorationAtCaret(4));
+        table.undo();
+        assertEquals("abc", table.getText());
+        table.redo();
+        assertEquals(image, table.getDecorationAtCaret(4));
+        assertEquals("abc", table.getText(0, 3));
+    }
+
+    @Test void imageInsertionAtStartRetainsSurroundingTextThroughUndoAndRedo() {
+        var table = new PieceTable(new Document("abc"));
+        var image = new ImageDecoration("file:///img");
+        table.decorate(0, 0, image);
+        assertEquals(4, table.getTextLength());
+        assertEquals(image, table.getDecorationAtCaret(1));
+        assertEquals("abc", table.getText(1, 4));
+        table.undo();
+        assertEquals("abc", table.getText());
+        table.redo();
+        assertEquals(image, table.getDecorationAtCaret(1));
+        assertEquals("abc", table.getText(1, 4));
+    }
+
+    @Test void pieceOffsetsAndNonTextDecorationsStayBoundToTheirSource() {
+        var table = new PieceTable(new Document("abc"));
+        var piece = new Piece(table, Piece.BufferType.ORIGINAL, 0, 3);
+        assertEquals("abc", piece.getInternalText());
+        piece.validateOffset(2);
+        assertThrows(IllegalArgumentException.class, () -> piece.validateOffset(-1));
+        assertThrows(IllegalArgumentException.class, () -> piece.validateOffset(3));
+        var image = new ImageDecoration("file:///img");
+        var imagePiece = new Piece(table, Piece.BufferType.ORIGINAL, 0, 1, image);
+        assertSame(image, imagePiece.copy(0, 1, TextDecoration.builder().presets().build()).getDecoration());
+    }
+
+    @Test void partialFinalParagraphDecorationInheritsSpacingAndInsetsThroughHistory() {
+        var paragraph = ParagraphDecoration.builder().presets().spacing(5).leftInset(10).build();
+        var text = TextDecoration.builder().presets().build();
+        var table = new PieceTable(new Document("abc\n", List.of(
+                new DecorationModel(0, 4, text, paragraph),
+                new DecorationModel(4, 0, text, paragraph)), 0));
+        var centered = ParagraphDecoration.builder().alignment(javafx.scene.text.TextAlignment.CENTER).build();
+        table.decorate(4, 4, centered);
+        var result = table.getParagraphDecorationAtCaret(4);
+        assertEquals(javafx.scene.text.TextAlignment.CENTER, result.getAlignment());
+        assertEquals(5, result.getSpacing());
+        assertEquals(10, result.getLeftInset());
+        assertEquals(paragraph, table.getParagraphDecorationAtCaret(0));
+        table.undo();
+        assertEquals(paragraph, table.getParagraphDecorationAtCaret(4));
+        table.redo();
+        assertEquals(result, table.getParagraphDecorationAtCaret(4));
+        assertEquals("abc\n", table.getText());
+    }
+
+    @Test void largeDeletionsRetainIndexedCharacterPositionsOnUndoAndRedo() {
+        var text = "😀".repeat(1100) + "tail";
+        var table = new PieceTable(new Document(text));
+        assertEquals(2200, table.getExportedPosition(1100));
+        table.delete(0, 1099);
+        assertEquals("😀tail", table.getText());
+        assertEquals(2, table.getExportedPosition(1));
+        assertEquals('t', table.charAt(1));
+        table.undo();
+        assertEquals(text, table.getText());
+        assertEquals(1100, table.getInternalPosition(2200));
+        table.redo();
+        assertEquals("😀tail", table.getText());
+        assertEquals(5, table.getTextLength());
+    }
 }

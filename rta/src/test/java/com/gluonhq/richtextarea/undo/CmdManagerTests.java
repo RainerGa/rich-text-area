@@ -36,6 +36,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class CmdManagerTests {
 
     @Test
+    void diagnosticsTrackTheCommandBetweenUndoAndRedoStacks() {
+        var manager = new CommandManager<>(new StringBuilder("Text"));
+        var command = new TestCommand();
+        manager.execute(command);
+        Assertions.assertTrue(manager.toString().contains("undoStack=[" + command + "]"));
+        manager.undo();
+        Assertions.assertTrue(manager.toString().contains("undoStack=[]"));
+        Assertions.assertTrue(manager.toString().contains("redoStack=[" + command + "]"));
+    }
+
+    @Test
     @DisplayName("Passes command execution rules")
     public void executionRules() {
 

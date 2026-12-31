@@ -241,7 +241,8 @@ public class UnitBuffer {
                         buffer.add(new TextUnit(substring1));
                     }
                 } else {
-                    buffer.add(unit);
+                    // An atomic unit at the buffer start has no preceding text to split.
+                    buffer.add(position == accum ? buffer.size() - 1 : buffer.size(), unit);
                 }
                 accum += unit.length();
             }

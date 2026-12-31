@@ -74,6 +74,82 @@ class TableStructureTest {
         assertEquals(2, buffer.getParagraphDecorationAtCaret(position - 1).getSpacing());
     }
 
+    private record Context(String name, ParagraphDecoration style) {
+        @Override public String toString() { return name; }
+    }
+
+    private record Edit(String name, ActionCmd action, String expected, int rows, int columns) {
+        @Override public String toString() { return name; }
+    }
+
+    @org.junit.jupiter.api.TestFactory
+    java.util.stream.Stream<org.junit.jupiter.api.DynamicTest> tableEdits() {
+        var contexts = List.of(
+                new Context("Absatz", PLAIN),
+                new Context("Aufzählung", ParagraphDecoration.builder().presets().indentationLevel(1)
+                        .graphicType(ParagraphDecoration.GraphicType.BULLETED_LIST).build()),
+                new Context("Nummerierung", ParagraphDecoration.builder().presets().indentationLevel(2)
+                        .graphicType(ParagraphDecoration.GraphicType.NUMBERED_LIST).startNumber(7).build()),
+                new Context("Seitenumbruch", ParagraphDecoration.builder().presets().pageBreakBefore(true)
+                        .alignment(TextAlignment.RIGHT).build()));
+        var edits = List.of(
+                new Edit("Zeile davor", ACTIONS.insertTableRowAbove(), "A😀|B|||C|D", 3, 2),
+                new Edit("Zeile danach", ACTIONS.insertTableRowBelow(), "A😀|B|C|D||", 3, 2),
+                new Edit("Spalte davor", ACTIONS.insertTableColumnBefore(), "A😀||B|C||D", 2, 3),
+                new Edit("Spalte danach", ACTIONS.insertTableColumnAfter(), "A😀|B||C|D|", 2, 3),
+                new Edit("Zeile entfernen", ACTIONS.deleteTableRow(), "A😀|B", 1, 2),
+                new Edit("Spalte entfernen", ACTIONS.deleteTableColumn(), "A😀|C", 2, 1),
+                new Edit("Zelle leeren", ACTIONS.deleteTableCell(), "A😀|B|C|", 2, 2),
+                new Edit("Zelle zentrieren", ACTIONS.alignTableCell(TextAlignment.CENTER), "A😀|B|C|D", 2, 2),
+                new Edit("Tabelle löschen", ACTIONS.deleteTable(), "", 0, 0));
+        return contexts.stream().flatMap(before -> contexts.stream().flatMap(after -> edits.stream()
+                .map(edit -> org.junit.jupiter.api.DynamicTest.dynamicTest(before + " → " + edit + " → " + after,
+                        () -> tableCommandsPreserveNeighborStylesAndUndo(before, after, edit)))));
+    }
+
+    private static void tableCommandsPreserveNeighborStylesAndUndo(Context before, Context after, Edit edit) {
+        String prefix = "Start😀\n";
+        String grid = cells("A😀|B|C|D\n");
+        String suffix = "Ende";
+        String text = prefix + grid + suffix;
+        var style = ParagraphDecoration.builder().presets().tableDecoration(new TableDecoration(2, 2)).build();
+        var model = open(new Document(text, List.of(
+                new DecorationModel(0, prefix.length(), BOLD, before.style()),
+                new DecorationModel(prefix.length(), grid.length(), NORMAL, style),
+                new DecorationModel(prefix.length() + grid.length(), suffix.length(), BOLD, after.style())),
+                text.indexOf('D') + 1));
+        int initialCaret = model.getCaretPosition();
+        edit.action().apply(model);
+        String expected = prefix + (edit.expected().isEmpty() ? "" : cells(edit.expected()) + "\n") + suffix;
+        assertNeighbors(model, expected, before, after);
+        assertEquals(1, model.getUndoStackSize());
+        int changedCaret = model.getCaretPosition();
+        if (edit.rows() > 0) {
+            assertEquals(edit.rows(), current(model).getRows());
+            assertEquals(edit.columns(), current(model).getColumns());
+            if (edit.name().equals("Zelle zentrieren")) {
+                assertEquals(TextAlignment.CENTER, current(model).getCellAlignment()[1][1]);
+            }
+        }
+        ACTIONS.undo().apply(model);
+        assertNeighbors(model, text, before, after);
+        assertEquals(initialCaret, model.getCaretPosition());
+        assertEquals(style.getTableDecoration(), current(model));
+        ACTIONS.redo().apply(model);
+        assertNeighbors(model, expected, before, after);
+        assertEquals(changedCaret, model.getCaretPosition());
+    }
+
+    private static void assertNeighbors(RichTextAreaViewModel model, String expected, Context before, Context after) {
+        var buffer = model.getTextBuffer();
+        assertEquals(expected, buffer.getText());
+        int last = buffer.getTextLength() - 1;
+        assertEquals(before.style(), buffer.getParagraphDecorationAtCaret(1));
+        assertEquals(after.style(), buffer.getParagraphDecorationAtCaret(last));
+        assertEquals(BOLD, buffer.getDecorationAtCaret(1));
+        assertEquals(BOLD, buffer.getDecorationAtCaret(last));
+    }
+
     @Test void insertColumnAfterKeepsCurrentRowAndCharacterStylesThroughUndoRedo() {
         var model = example();
         ACTIONS.insertTableColumnAfter().apply(model);
@@ -145,6 +221,17 @@ class TableStructureTest {
         assertEquals(1, current(model).getRows());
         ACTIONS.undo().apply(model);
         assertState(model, "P\nA😀|B|^C|D");
+        assertEquals(2, current(model).getRows());
+        assertStyledCell(model);
+        ACTIONS.redo().apply(model);
+        assertState(model, "P\n^A😀|B");
+        assertEquals(1, current(model).getRows());
+        assertArrayEquals(new TextAlignment[] {TextAlignment.LEFT, TextAlignment.RIGHT},
+                current(model).getCellAlignment()[0]);
+        var buffer = model.getTextBuffer();
+        int firstCell = model.getCaretPosition();
+        assertEquals(NORMAL, buffer.getDecorationAtCaret(firstCell + 1));
+        assertEquals(2, buffer.getParagraphDecorationAtCaret(firstCell).getSpacing());
     }
 
     @Test void deletingOnlyCellContentPreservesAOneCellTableEvenAtDocumentEnd() {
@@ -279,5 +366,167 @@ class TableStructureTest {
         assertEquals(0, model.getUndoStackSize());
         assertEquals(selected, model.getSelection());
         assertState(model, "P\nA😀|B|C|D^");
+    }
+
+    private static void assertDisabledWithoutEdit(RichTextAreaViewModel model, ActionCmd action) {
+        var text = model.getTextBuffer().getText();
+        var caret = model.getCaretPosition();
+        var selection = model.getSelection();
+        var revision = model.getTextBuffer().getRevision();
+        var undo = model.getUndoStackSize();
+        var redo = model.getRedoStackSize();
+        assertTrue(action.getDisabledBinding(model).get());
+        action.apply(model);
+        assertEquals(text, model.getTextBuffer().getText());
+        assertEquals(caret, model.getCaretPosition());
+        assertEquals(selection, model.getSelection());
+        assertEquals(revision, model.getTextBuffer().getRevision());
+        assertEquals(undo, model.getUndoStackSize());
+        assertEquals(redo, model.getRedoStackSize());
+    }
+
+    @Test void invalidDimensionsNestedTablesAndNonTableCommandsAreRejected() {
+        var plain = open(new Document("text"));
+        assertDisabledWithoutEdit(plain, ACTIONS.insertTable(null));
+        assertDisabledWithoutEdit(plain, ACTIONS.insertTable(new TableDecoration(0, 2)));
+        assertDisabledWithoutEdit(plain, ACTIONS.insertTable(new TableDecoration(2, 0)));
+        assertDisabledWithoutEdit(plain, ACTIONS.deleteTable());
+        assertDisabledWithoutEdit(plain, ACTIONS.insertTableColumnAfter());
+        assertDisabledWithoutEdit(example(), ACTIONS.insertTable(new TableDecoration(2, 2)));
+        plain.setCaretPosition(-1);
+        assertDisabledWithoutEdit(plain, ACTIONS.insertTable(new TableDecoration(2, 2)));
+        assertDisabledWithoutEdit(plain, ACTIONS.deleteTableCell());
+    }
+
+    @Test void deletingTheLastDimensionOrApplyingAnUnchangedAlignmentIsANoOp() {
+        var model = table("A|", 1, 2);
+        assertDisabledWithoutEdit(model, ACTIONS.deleteTableRow());
+        assertDisabledWithoutEdit(model, ACTIONS.deleteTableCell());
+        assertDisabledWithoutEdit(model, ACTIONS.alignTableCell(TextAlignment.LEFT));
+        var align = ACTIONS.alignTableCell(TextAlignment.RIGHT);
+        var disabled = align.getDisabledBinding(model);
+        assertFalse(disabled.get());
+        align.apply(model);
+        assertTrue(disabled.get());
+        assertEquals(TextAlignment.RIGHT, current(model).getCellAlignment()[0][1]);
+        ACTIONS.undo().apply(model);
+        assertFalse(disabled.get());
+        assertDisabledWithoutEdit(model, ACTIONS.alignTableCell(TextAlignment.LEFT));
+        assertDisabledWithoutEdit(table("A|B", 2, 1), ACTIONS.deleteTableColumn());
+    }
+
+    @Test void inconsistentCellCountsPreventStructuralChangesAndCellCommands() {
+        for (String text : List.of("A|B|C", "A|B|C|D|E")) {
+            var model = table(text, 2, 2);
+            assertDisabledWithoutEdit(model, ACTIONS.deleteTableCell());
+            assertDisabledWithoutEdit(model, ACTIONS.alignTableCell(TextAlignment.CENTER));
+            for (var operation : List.of(ACTIONS.insertTableRowBelow(), ACTIONS.deleteTableColumn())) {
+                operation.apply(model);
+                assertState(model, text + "^");
+                assertEquals(0, model.getUndoStackSize());
+                assertEquals(2, current(model).getRows());
+                assertEquals(2, current(model).getColumns());
+            }
+        }
+    }
+
+    @Test void aFailedSecondEditRestoresTheWholeTransactionAndPreservesUndoHistory() {
+        var model = example();
+        ACTIONS.insertTableColumnAfter().apply(model);
+        var selection = new Selection(2, 4);
+        model.setSelection(selection);
+        var previous = current(model);
+        var edits = List.of(ReplaceAndDecorateTableCmd.Edit.insert(-1, "invalid"),
+                ReplaceAndDecorateTableCmd.Edit.insert(2, TextBuffer.ZERO_WIDTH_TEXT));
+        var command = new ReplaceAndDecorateTableCmd(edits, 2, PLAIN);
+        assertThrows(IllegalArgumentException.class, () -> model.getCommandManager().execute(command));
+        assertState(model, "P\nA😀|B||C|D|^");
+        assertEquals(selection, model.getSelection());
+        assertEquals(previous, current(model));
+        assertStyledCell(model);
+        assertTrue(model.attachedProperty().get());
+        assertEquals(1, model.getUndoStackSize());
+        assertEquals(0, model.getRedoStackSize());
+        ACTIONS.undo().apply(model);
+        assertState(model, "P\nA😀|B|C|D^");
+        ACTIONS.redo().apply(model);
+        assertState(model, "P\nA😀|B||C|D|^");
+    }
+
+    @Test void addingAParagraphAfterTheTableIsReversible() {
+        var model = example();
+        ACTIONS.insertAndDecorate("\n", PLAIN).apply(model);
+        assertState(model, "P\nA😀|B|C|D\n^");
+        assertFalse(model.getParagraphWithCaret().orElseThrow().getDecoration().hasTableDecoration());
+        ACTIONS.undo().apply(model);
+        assertState(model, "P\nA😀|B|C|D^");
+        assertEquals(2, current(model).getRows());
+        ACTIONS.redo().apply(model);
+        assertState(model, "P\nA😀|B|C|D\n^");
+    }
+
+    @Test void typingAcrossCellsPreservesSeparatorsAndRestoresEmojiAndStylesOnUndo() {
+        var model = example();
+        var original = new Selection(2, model.getTextLength());
+        model.setSelection(original);
+        ACTIONS.replaceText("x\r\ny\u200bz").apply(model);
+        assertState(model, "P\nx y z^|||");
+        assertEquals(2, current(model).getColumns());
+        assertEquals(2, current(model).getRows());
+        assertFalse(model.hasSelection());
+        ACTIONS.undo().apply(model);
+        assertState(model, "P\nA😀|B|C|D^");
+        assertEquals(original, model.getSelection());
+        assertStyledCell(model);
+        ACTIONS.redo().apply(model);
+        assertState(model, "P\nx y z^|||");
+    }
+
+    @Test void pastingMultipleLinesDoesNotCreateRowsOrColumns() {
+        var model = table("ab|cd", 1, 2);
+        model.setSelection(new Selection(3, 5));
+        ACTIONS.pasteDocument(new Document("x\ry\nz")).apply(model);
+        assertState(model, "ab|x y z^");
+        assertEquals(1, current(model).getRows());
+        assertEquals(2, current(model).getColumns());
+        ACTIONS.undo().apply(model);
+        assertState(model, "ab|cd^");
+        assertEquals(new Selection(3, 5), model.getSelection());
+    }
+
+    @Test void deletingAcrossAParagraphBoundaryPreservesTheNewlineBeforeTheTable() {
+        var model = example();
+        model.setSelection(new Selection(0, 4));
+        ACTIONS.removeText(0).apply(model);
+        assertState(model, "^\n|B|C|D");
+        assertEquals(2, model.getParagraphList().size());
+        assertTrue(model.getParagraphList().getLast().getDecoration().hasTableDecoration());
+        ACTIONS.undo().apply(model);
+        assertState(model, "P\nA😀|B|C|D^");
+        assertEquals(new Selection(0, 4), model.getSelection());
+        assertStyledCell(model);
+    }
+
+    @Test void wordAndLineDeletionStopAtCellBoundaries() {
+        var model = table("one|two|three", 1, 3);
+        model.setCaretPosition(4);
+        ACTIONS.removeText(0, RichTextAreaViewModel.Remove.WORD).apply(model);
+        assertState(model, "one|^two|three");
+        assertEquals(0, model.getUndoStackSize());
+        model.setCaretPosition(7);
+        ACTIONS.removeText(0, RichTextAreaViewModel.Remove.LINE).apply(model);
+        assertState(model, "one|^|three");
+        ACTIONS.removeText(0).apply(model);
+        ACTIONS.removeText(-1).apply(model);
+        assertState(model, "one|^|three");
+        assertEquals(1, model.getUndoStackSize());
+        ACTIONS.undo().apply(model);
+        assertState(model, "one|two^|three");
+        model.setSelection(new Selection(4, 7));
+        model.moveCaret(com.gluonhq.richtextarea.Direction.BACK, false, false, false, false);
+        assertState(model, "one|^two|three");
+        model.setSelection(new Selection(4, 7));
+        model.moveCaret(com.gluonhq.richtextarea.Direction.FORWARD, false, false, false, false);
+        assertState(model, "one|two^|three");
     }
 }

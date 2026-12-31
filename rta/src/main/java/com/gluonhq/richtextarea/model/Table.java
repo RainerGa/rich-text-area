@@ -193,6 +193,9 @@ public class Table {
     }
 
     public UnitBuffer removeColumnAndGetText(int caret) {
+        if (columns == 1) {
+            return new UnitBuffer();
+        }
         int currentCol = getCurrentColumn(caret);
         UnitBuffer buffer = new UnitBuffer(text.getUnitList());
         for (int i = rows - 1; i >= 0; i--) {

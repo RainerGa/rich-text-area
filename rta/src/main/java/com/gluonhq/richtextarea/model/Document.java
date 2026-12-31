@@ -192,7 +192,7 @@ public class Document implements Serializable {
 
     @Override
     public int hashCode() {
-        return Objects.hash(text, decorationList, caretPosition, pageFormat, headersFooters, getAttributes());
+        return Objects.hash(text, decorationList, pageFormat, headersFooters, getAttributes());
     }
 
     @Override
