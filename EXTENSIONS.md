@@ -1,4 +1,4 @@
-# Fork extension API / Erweiterungs-API (3.10-RG)
+# Fork extension API / Erweiterungs-API (3.11-RG)
 
 ## English
 
