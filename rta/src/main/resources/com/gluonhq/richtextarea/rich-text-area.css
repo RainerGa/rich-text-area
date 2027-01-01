@@ -76,7 +76,10 @@
 
 .rich-text-area .caret,
 .document-view .page-view .table .caret {
-    -fx-stroke: rgba(71, 145, 245, 0.9);
+    -fx-stroke: #0054cf;
+    -fx-stroke-width: 2.5;
+    -fx-stroke-line-cap: butt;
+    -fx-effect: dropshadow(three-pass-box, white, 2, 0.85, 0, 0);
 }
 
 .rich-text-area .selection,

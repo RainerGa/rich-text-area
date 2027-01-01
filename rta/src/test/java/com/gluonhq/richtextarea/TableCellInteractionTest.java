@@ -163,9 +163,10 @@ class TableCellInteractionTest {
             assertTrue(flow.getBoundsInParent().getMaxY() <= cell.getLayoutBounds().getHeight() + 1);
             var caret = (Path) cell.lookup(".caret");
             var expected = new Path(flow.getCaretShape(0, true)).getLayoutBounds();
-            var actual = caret.getBoundsInParent();
-            assertEquals(expected.getMinX() + flow.getLayoutX(), actual.getMinX(), 1);
-            assertEquals(expected.getMinY() + flow.getLayoutY(), actual.getMinY(), 1);
+            // Compare the insertion point independently of the stroke and its halo.
+            var actual = caret.getLayoutBounds();
+            assertEquals(expected.getCenterX() + flow.getLayoutX(), actual.getCenterX() + caret.getLayoutX(), 0.1);
+            assertEquals(expected.getCenterY() + flow.getLayoutY(), actual.getCenterY() + caret.getLayoutY(), 0.1);
         });
     }
 

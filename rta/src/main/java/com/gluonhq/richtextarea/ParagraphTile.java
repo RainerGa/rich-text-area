@@ -318,8 +318,17 @@ class ParagraphTile extends HBox {
         }
     }
 
+    boolean containsPosition(int position) {
+        return layers.stream().anyMatch(layer -> layer.ownsCaret(position));
+    }
+
     int getRangeStart() {
         return rangeStart;
+    }
+
+    int fragmentNeighbor(boolean down) {
+        if (down) return rangeEnd < paragraph.getEnd() ? rangeEnd : -1;
+        return rangeStart > paragraph.getStart() ? rangeStart - 1 : -1;
     }
 
     private HBox createGridBox(List<Node> fragments, List<Integer> positions, List<IndexRangeColor> background, ParagraphDecoration decoration) {
@@ -574,6 +583,19 @@ class ParagraphTile extends HBox {
         layers.stream().filter(Layer::hasCaret).findFirst().ifPresent(Layer::reset);
     }
 
+    int adjacentLine(int position, double column, boolean down) {
+        Layer layer = layers.getFirst();
+        int line = layer.lineAt(position) + (down ? 1 : -1);
+        if (line < 0 || line >= layer.textFlow.getLayoutInfo().getTextLineCount()) return -1;
+        return layer.positionAtColumn(line, column);
+    }
+
+    int edgeLine(double column, boolean down) {
+        Layer layer = down ? layers.getFirst() : layers.getLast();
+        int line = down ? 0 : layer.textFlow.getLayoutInfo().getTextLineCount() - 1;
+        return layer.positionAtColumn(line, column);
+    }
+
     int getNextRowPosition(double x, boolean down) {
         for (Layer layer : layers) {
             if (!layer.isTableCell || layer.ownsCaret(viewModel.getCaretPosition())) {
@@ -647,6 +669,7 @@ class ParagraphTile extends HBox {
             textFlow.setOnMousePressed(this::mousePressedListener);
 
             caretShape.setFocusTraversable(false);
+            caretShape.setMouseTransparent(true);
             caretShape.setManaged(false);
             caretShape.getStyleClass().add("caret");
             selectionShape.getStyleClass().setAll("selection");
@@ -665,7 +688,7 @@ class ParagraphTile extends HBox {
             getChildren().addAll(textBackgroundColorPaths);
             overlayBackground.setManaged(false); overlayBackground.setMouseTransparent(true);
             overlayLines.setManaged(false); overlayLines.setMouseTransparent(true);
-            if (!control.isViewportLayout() || isTableCell) getChildren().addAll(selectionShape, caretShape);
+            if (!control.isViewportLayout() || isTableCell) getChildren().add(selectionShape);
             getChildren().add(textFlow);
             getStyleClass().add("layer");
             sceneProperty().addListener((obs, oldScene, newScene) -> {
@@ -921,28 +944,17 @@ class ParagraphTile extends HBox {
             return insertionPosition(Math.max(line.start(), Math.min(hit, last)));
         }
 
+        private int positionAtColumn(int line, double column) {
+            Point2D scene = control.localToScene(column, 0);
+            return positionOnLine(line, textFlow.sceneToLocal(scene).getX());
+        }
+
         int getNextRowPosition(double x, boolean down) {
-            if (isTableCell) return positionOnLine(lineAt(viewModel.getCaretPosition()), x);
-            Bounds caretBounds = caretShape.getLayoutBounds();
-            double nextRowPos = x < 0d ?
-                    down ?
-                            caretBounds.getMaxY() + textFlow.getLineSpacing() :
-                            caretBounds.getMinY() - textFlow.getLineSpacing() :
-                    caretBounds.getCenterY();
-            double xPos = x < 0d ? caretBounds.getMaxX() : x;
-            @SuppressWarnings("deprecation")
-            HitInfo hitInfo = textFlow.hitTest(new Point2D(xPos, nextRowPos));
-            int insertionIndex = hitInfo.getInsertionIndex();
-            // The caret glyph is a few pixels taller than the text flow. When moving
-            // down from the last visual row of a paragraph, the projected hit point
-            // lands just below the flow and hitTest can report an index one position
-            // past the paragraph's own text (e.g. past the trailing zero-width
-            // linefeed of an empty line). Clamp that overshoot to the paragraph end
-            // so the caret stays on the intended line instead of skipping ahead.
-            if (down && insertionIndex > getCaretLimit() - start) {
-                insertionIndex = getCaretLimit() - start;
-            }
-            return start + insertionIndex;
+            int line = lineAt(viewModel.getCaretPosition());
+            if (x >= 0 || isTableCell) return positionOnLine(line, x);
+            int next = line + (down ? 1 : -1);
+            if (next < 0 || next >= textFlow.getLayoutInfo().getTextLineCount()) return -1;
+            return positionOnLine(next, caretShape.getLayoutBounds().getCenterX());
         }
 
         void updatePrefWidth(double prefWidth) {
@@ -978,7 +990,7 @@ class ParagraphTile extends HBox {
                 return;
             }
 
-            if (caretShape.getParent() == null) getChildren().add(getChildren().indexOf(textFlow), caretShape);
+            if (caretShape.getParent() == null) getChildren().add(caretShape);
             // Resolve the shape against the current content, including after a wrap.
             textFlow.applyCss();
             textFlow.layout();
@@ -1001,7 +1013,8 @@ class ParagraphTile extends HBox {
             }
             richTextAreaSkin.lastValidCaretPosition = caretPosition;
             if (getScene() != null) {
-                caretTimeline.play();
+                setCaretVisibility(true);
+                caretTimeline.playFromStart();
             }
             // getCaretShape already includes the text flow's insets.
             caretShape.setLayoutX(isTableCell ? textFlow.getLayoutX() : textFlowLayoutX);
@@ -1030,7 +1043,7 @@ class ParagraphTile extends HBox {
             if (!caretShape.getElements().isEmpty()) {
                 // Opacity is used since we don't want the changing caret bounds to affect the layout
                 // Otherwise text appears to be jumping
-                caretShape.setOpacity(on ? 1 : 0);
+                caretShape.setOpacity(on ? 1 : 0.4);
             }
         }
 
@@ -1098,7 +1111,7 @@ class ParagraphTile extends HBox {
             Platform.runLater(() -> {
                 // Only update caret origin if this layer actually has the caret
                 if (!caretShape.getElements().isEmpty()) {
-                    Bounds sceneBounds = caretShape.localToScene(caretShape.getBoundsInLocal());
+                    Bounds sceneBounds = caretShape.localToScene(caretShape.getLayoutBounds());
                     final Bounds boundsInRTA = richTextAreaSkin.getSkinnable().sceneToLocal(sceneBounds);
                     richTextAreaSkin.caretOriginProperty.set(new Point2D(boundsInRTA.getMinX(), boundsInRTA.getMinY()));
                 }

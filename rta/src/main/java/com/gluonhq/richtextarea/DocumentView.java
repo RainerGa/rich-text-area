@@ -928,10 +928,15 @@ public class DocumentView extends Pane {
 
     ParagraphTile tableTile(Paragraph paragraph) {
         if (paragraph == null || !paragraph.getDecoration().hasTableDecoration()) return null;
-        PageView page = renderedPages.get(pageIndexAtCaret(paragraph.getStart()));
+        return tileAt(paragraph.getStart());
+    }
+
+    ParagraphTile tileAt(int position) {
+        if (pageLayout.isEmpty()) return null;
+        PageView page = renderedPages.get(pageIndexAtCaret(position));
         if (page == null) return null;
         for (Node node : page.getContentArea().getChildren()) {
-            if (node instanceof ParagraphTile tile && tile.getRangeStart() == paragraph.getStart()) return tile;
+            if (node instanceof ParagraphTile tile && tile.containsPosition(position)) return tile;
         }
         return null;
     }
