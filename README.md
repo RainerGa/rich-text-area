@@ -2,15 +2,15 @@ This is the RainerGa fork of Gluon's RichTextArea.
 
 ## Test coverage / Testabdeckung
 
-**95.84% of lines and 80.29% of branches** in the library module (JaCoCo, Linux, fork-tests). The suite exercises text formatting, undo and redo, tables and JavaFX controls. [Reproduce the measurement](RELEASING.md) · [Build reports](https://github.com/RainerGa/rich-text-area/actions/workflows/build.yml)
+**95.71% of lines and 80.02% of branches** in the library module (JaCoCo, Linux, fork-tests). The suite exercises text formatting, undo and redo, tables and JavaFX controls. [Reproduce the measurement](RELEASING.md) · [Build reports](https://github.com/RainerGa/rich-text-area/actions/workflows/build.yml)
 
-## Fork release 3.11-RG
+## Fork release 3.12-RG
 
-[Download release 3.11-RG](https://github.com/RainerGa/rich-text-area/releases/tag/3.11-RG).
+[Download release 3.12-RG](https://github.com/RainerGa/rich-text-area/releases/tag/3.12-RG).
 The bundle includes the required offline Noto emoji dependency, Maven POMs,
 sources, Javadoc and original notices. This fork version is distributed through
 GitHub Releases. See [build and installation instructions](RELEASING.md) and
-[release notes](releases/3.11-RG.md). Requires JDK 25 and JavaFX 25.0.4.
+[release notes](releases/3.12-RG.md). Requires JDK 25 and JavaFX 25.0.4.
 
 
 [![Gluon](.github/assets/gluon_logo.svg)](https://gluonhq.com)
@@ -56,7 +56,7 @@ To use the RichTextArea control in your project add the following dependency:
 <dependency>
     <groupId>com.gluonhq</groupId>
     <artifactId>rich-text-area</artifactId>
-    <version>3.11-RG</version>
+    <version>3.12-RG</version>
 </dependency>
  ```
 

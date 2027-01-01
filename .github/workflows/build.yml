@@ -2,10 +2,16 @@ name: Build
 on:
   push:
     branches: [main, 'release/**']
+    paths-ignore: ['README*.md', 'EXTENSIONS.md', 'RELEASING.md', 'CHANGELOG*.md', 'docs/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['README*.md', 'EXTENSIONS.md', 'RELEASING.md', 'CHANGELOG*.md', 'docs/**']
   workflow_call:
   workflow_dispatch:
+
+concurrency:
+  group: library-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,7 +32,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: RainerGa/Mardexas
-          ref: cc3ed08826ba43f7bdb912ddeaddd1fa2885535b
+          ref: 04171df36d50f748ce6ffa0bdca3c2305914635b
           path: integration
       - uses: actions/setup-java@v6.2.0
         with:

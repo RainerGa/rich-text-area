@@ -293,6 +293,62 @@ class ForkControlTest {
         });
     }
 
+    @Test void scrollingInBothDirectionsKeepsRecycledTextAtTheViewportWidth() throws Exception {
+        var finished = new CompletableFuture<Void>();
+        fx(() -> {
+            control.enableViewportLayout();
+            var content = new StringBuilder();
+            var runs = new ArrayList<DecorationModel>();
+            var plain = ParagraphDecoration.builder().presets().build();
+            var bullet = ParagraphDecoration.builder().presets().indentationLevel(1)
+                    .graphicType(ParagraphDecoration.GraphicType.BULLETED_LIST).build();
+            var style = TextDecoration.builder().presets().build();
+            for (int i = 0; i < 180; i++) {
+                int start = content.length();
+                content.append(i).append(" A line of ordinary text with several words. ".repeat(i % 4 + 1)).append('\n');
+                runs.add(new DecorationModel(start, content.length() - start, style, i % 3 == 0 ? bullet : plain));
+            }
+            skin().getViewModel().openImmediately(new Document(content.toString(), runs, 0));
+            control.applyCss();
+            control.layout();
+            var flow = (javafx.scene.control.skin.VirtualFlow<?>) control.lookup(".virtual-flow");
+            var scene = stage.getScene();
+            var check = new Runnable() {
+                int step;
+                @Override public void run() {
+                    try {
+                        // Inspect the frame before another layout pass can repair the cell.
+                        double distance = flow.scrollPixels(step++ < 20 ? 47 : -47);
+                        if (step == 20) assertTrue(distance > 0);
+                        if (step == 21) assertTrue(distance < 0);
+                        for (int index = flow.getFirstVisibleCell().getIndex();
+                                index <= flow.getLastVisibleCell().getIndex(); index++) {
+                            var cell = flow.getVisibleCell(index);
+                            var text = (TextFlow) cell.lookup(".text-flow");
+                            assertNotNull(text);
+                            assertTrue(text.getWidth() > 0.9 * flow.getWidth(),
+                                    "step " + step + ", cell " + index + ", width " + text.getWidth());
+                            assertTrue(text.getHeight() <= cell.getHeight() + 1,
+                                    "step " + step + ", cell " + index + ", height " + text.getHeight());
+                        }
+                        if (step == 40) {
+                            scene.removePostLayoutPulseListener(this);
+                            finished.complete(null);
+                            return;
+                        }
+                        Platform.requestNextPulse();
+                    } catch (Throwable failure) {
+                        scene.removePostLayoutPulseListener(this);
+                        finished.completeExceptionally(failure);
+                    }
+                }
+            };
+            scene.addPostLayoutPulseListener(check);
+            Platform.requestNextPulse();
+        });
+        finished.get(15, TimeUnit.SECONDS);
+    }
+
     @Test void viewportUpdatesLocalContentAndShiftsVisibleCaretRanges() throws Exception {
         fx(() -> {
             control.enableViewportLayout();
@@ -1490,6 +1546,139 @@ class ForkControlTest {
         });
     }
 
+    @Test void wrappedBulletsKeepTheVisualColumnAcrossParagraphs() throws Exception {
+        String item = "A long bullet item with several words ".repeat(5);
+        String content = String.join("\n", item, item, item);
+        int third = 2 * (item.length() + 1);
+        fx(() -> {
+            control.enableViewportLayout();
+            var list = ParagraphDecoration.builder().presets()
+                    .graphicType(ParagraphDecoration.GraphicType.BULLETED_LIST).indentationLevel(1).build();
+            var run = new DecorationModel(0, content.length(), TextDecoration.builder().presets().build(), list);
+            skin().getViewModel().openImmediately(new Document(content, List.of(run), third));
+            control.requestFocus();
+            control.applyCss();
+            control.layout();
+        });
+        fx(() -> {
+            var model = skin().getViewModel();
+            model.setCaretPosition(third);
+            var flow = control.lookupAll(".text-flow").stream().map(TextFlow.class::cast)
+                    .filter(f -> f.getLayoutInfo().getTextLineCount() > 1).findFirst().orElseThrow();
+            var layout = flow.getLayoutInfo();
+            int last = layout.getTextLine(layout.getTextLineCount() - 1, false).start();
+            int expected = item.length() + 1 + last;
+            press(KeyCode.UP, false, false);
+            assertEquals(expected, model.getCaretPosition());
+            press(KeyCode.DOWN, true, false);
+            assertEquals(third, model.getCaretPosition());
+            assertEquals(new Selection(expected, third), model.getSelection());
+            press(KeyCode.DOWN, false, false);
+            assertEquals(third + layout.getTextLine(1, false).start(), model.getCaretPosition());
+            press(KeyCode.UP, false, false);
+            assertEquals(third, model.getCaretPosition());
+        });
+    }
+
+    @Test void verticalNavigationRemembersColumnAcrossShortLinesAndResetsAfterLeft() throws Exception {
+        openWithAction("abcdefghij\nx\nabcdefghij");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var model = skin().getViewModel();
+            model.setCaretPosition(19);
+            press(KeyCode.UP, false, false);
+            assertEquals(12, model.getCaretPosition());
+            press(KeyCode.UP, false, false);
+            assertEquals(6, model.getCaretPosition());
+            press(KeyCode.LEFT, false, false);
+            press(KeyCode.DOWN, false, false);
+            press(KeyCode.DOWN, false, false);
+            assertEquals(18, model.getCaretPosition());
+        });
+    }
+
+    @Test void verticalNavigationUsesCurrentGeometryAfterAnExternalCaretMove() throws Exception {
+        openWithAction("abcdefghij\n\nabcdefghij");
+        fx(() -> {
+            control.applyCss();
+            control.layout();
+            var model = skin().getViewModel();
+            model.setCaretPosition(7);
+            press(KeyCode.DOWN, false, false);
+            assertEquals(11, model.getCaretPosition());
+            press(KeyCode.DOWN, false, false);
+            assertEquals(19, model.getCaretPosition());
+            model.setCaretPosition(14);
+            press(KeyCode.UP, false, false);
+            press(KeyCode.UP, false, false);
+            assertEquals(2, model.getCaretPosition());
+        });
+    }
+
+    @Test void verticalNavigationUsesTheRenderedPageInsteadOfTheHiddenEditor() throws Exception {
+        fx(() -> {
+            control.getSkin().dispose();
+            var view = new DocumentView();
+            control = view.getEditor();
+            stage.getScene().setRoot(new StackPane(view));
+            view.applyCss();
+            view.layout();
+            view.setPageFormat(PageFormat.builder().margins(new javafx.geometry.Insets(60)).build());
+            skin().getViewModel().openImmediately(new Document("abcdefghij\nabcdefghij\nabcdefghij"));
+            view.relayout();
+            view.layout();
+            assertNotNull(view.tileAt(16));
+            control.requestFocus();
+        });
+        fx(() -> {
+            var model = skin().getViewModel();
+            model.setCaretPosition(16);
+            press(KeyCode.UP, false, false);
+            assertEquals(5, model.getCaretPosition());
+            press(KeyCode.DOWN, false, false);
+            press(KeyCode.DOWN, false, false);
+            assertEquals(27, model.getCaretPosition());
+        });
+    }
+
+    @Test void caretIsThickAndOutlinedForLightAndDarkBackgrounds() throws Exception {
+        fx(() -> {
+            control.requestFocus();
+            control.applyCss();
+            control.layout();
+            skin().getViewModel().setCaretPosition(2);
+        });
+        fx(() -> {
+            control.applyCss();
+            var caret = control.lookupAll(".caret").stream().map(Path.class::cast)
+                    .filter(path -> !path.getElements().isEmpty()).findFirst().orElseThrow();
+            assertTrue(caret.getStrokeWidth() >= 2.5);
+            assertEquals(1, ((Color) caret.getStroke()).getOpacity());
+            assertInstanceOf(javafx.scene.effect.DropShadow.class, caret.getEffect());
+            assertEquals(1, caret.getOpacity());
+            for (Color background : List.of(Color.WHITE, Color.BLACK)) {
+                var parameters = new javafx.scene.SnapshotParameters();
+                parameters.setFill(background);
+                var image = caret.snapshot(parameters, null);
+                var pixels = image.getPixelReader();
+                int y = (int) image.getHeight() / 2;
+                double blueCoverage = 0;
+                boolean lightEdge = false;
+                for (int x = 0; x < image.getWidth(); x++) {
+                    var color = pixels.getColor(x, y);
+                    // Sum partial pixels when the caret falls between pixel centers.
+                    blueCoverage += Math.max(0, color.getBlue() - color.getRed());
+                    if (color.getRed() > 0.3) lightEdge = true;
+                }
+                assertTrue(blueCoverage >= 1.2, "Blue coverage on " + background + ": " + blueCoverage
+                        + ", shape " + caret.getElements() + ", bounds " + caret.getBoundsInParent()
+                        + ", image " + image.getWidth() + " x " + image.getHeight());
+                assertTrue(lightEdge);
+            }
+        });
+    }
+
     @Test void verticalNavigationSelectsAcrossParagraphBreaksAndStopsAtDocumentEdges() throws Exception {
         openWithAction("alpha\nbeta\nomega");
         fx(() -> {
@@ -1500,8 +1689,8 @@ class ForkControlTest {
             assertEquals(0, model.getCaretPosition());
             model.setCaretPosition(5);
             press(KeyCode.DOWN, true, false);
-            assertEquals(6, model.getCaretPosition());
-            assertEquals(new Selection(5, 6), model.getSelection());
+            assertEquals(10, model.getCaretPosition());
+            assertEquals(new Selection(5, 10), model.getSelection());
         });
         fx(() -> {
             var model = skin().getViewModel();

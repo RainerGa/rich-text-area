@@ -159,7 +159,6 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     
     interface ActionBuilder extends Function<KeyEvent, ActionCmd>{}
 
-    // TODO need to find a better way to find next row caret position
     private final RichTextAreaViewModel viewModel = new RichTextAreaViewModel(this::getNextRowPosition, this::getNextTableCellPosition);
 
     public static final double DEFAULT_FONT_SIZE = 14;
@@ -306,6 +305,8 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     private static final Point2D DEFAULT_POINT_2D = new Point2D(-1, -1);
 
+    private double preferredColumn;
+    private int verticalTarget = -1;
     private final ParagraphListView paragraphListView;
     private final ObservableList<Paragraph> paragraphs = viewModel.getParagraphList();
     // Local edits already refresh the affected cells. Forwarding a second update
@@ -422,6 +423,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     private TextBuffer.Event pendingViewportEdit;
     private long pendingRevision;
     private final Consumer<TextBuffer.Event> textChangeListener = event -> {
+        verticalTarget = -1;
         var attributes = viewModel.documentAttributesProperty().get();
         if (!attributes.annotations().isEmpty()) {
             if (event instanceof TextBuffer.InsertEvent insert) viewModel.documentAttributesProperty().set(attributes.edited(insert.getExportedPosition(), 0, insert.getExportedLength()));
@@ -649,6 +651,14 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             bindTextFlowPrefWidth(control);
         }
 
+        @Override
+        protected void resizeCell(ListCell<Paragraph> cell) {
+            super.resizeCell(cell);
+            // A recycled cell can become visible in the current pulse. Lay out
+            // its new TextFlow at the assigned width before it can be painted.
+            if (cell.getWidth() > 0 && !cell.isEmpty()) cell.layout();
+        }
+
         void bindTextFlowPrefWidth(RichTextArea control) {
             textFlowPrefWidthProperty.bind(Bindings.createDoubleBinding(() -> control.getContentAreaWidth() > 0 ?
                     control.getContentAreaWidth() :
@@ -770,16 +780,6 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
             for (Node node : activeCells.getChildren()) {
                 if (node instanceof RichListCell cell) cell.refreshAfterEdit(event);
             }
-        }
-
-        int getNextRowPosition(double x, boolean down) {
-            return getSheet().getChildren().stream()
-                    .filter(RichListCell.class::isInstance)
-                    .map(RichListCell.class::cast)
-                    .filter(cell -> cell.getItem() != null && cell.getItem() == viewModel.getParagraphWithCaret().orElse(null))
-                    .mapToInt(cell -> cell.getNextRowPosition(x, down))
-                    .findFirst()
-                    .orElse(-1);
         }
 
         int getNextTableCellPosition(boolean down) {
@@ -1246,40 +1246,65 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
                 .findFirst();
     }
 
-    // So far the only way to find prev/next row location is to use the size of the caret,
-    // which always has the height of the row. Adding line spacing to it allows us to find a point which
-    // belongs to the desired row. Then using the `hitTest` we can find the related caret position.
     private int getNextRowPosition(double x, Boolean down) {
-        ParagraphTile tile = activePageTable();
-        if (tile != null) return tile.getNextRowPosition(x, Boolean.TRUE.equals(down));
-        ObservableList<Paragraph> items = paragraphListView.getItems();
-        int caretPosition = viewModel.getCaretPosition();
-        int nextRowPosition = Math.min(viewModel.getTextLength(),
-                paragraphListView.getNextRowPosition(x, down != null && down));
-        // if the caret is at the top or bottom of the paragraph:
-        if (down != null && ((down && nextRowPosition <= caretPosition) ||
-                (!down && nextRowPosition >= caretPosition))) {
-            int paragraphWithCaretIndex = items.stream()
-                    .filter(p -> p.getStart() <= caretPosition &&
-                            caretPosition < (p.equals(getLastParagraph()) ? p.getEnd() + 1 : p.getEnd()))
-                    .mapToInt(items::indexOf)
-                    .findFirst()
-                    .orElse(-1);
-            if (down) {
-                // move to beginning of next paragraph or end
-                int nextIndex = Math.min(items.size() - 1, paragraphWithCaretIndex + 1);
-                Paragraph nextParagraph = items.get(nextIndex);
-                return items.indexOf(nextParagraph) != paragraphWithCaretIndex ?
-                        nextParagraph.getStart() : viewModel.getTextLength();
-            } else {
-                // move to end of previous paragraph or home
-                int prevIndex = Math.max(0, paragraphWithCaretIndex - 1);
-                Paragraph prevParagraph = items.get(prevIndex);
-                return items.indexOf(prevParagraph) != paragraphWithCaretIndex ?
-                        Math.max(0, prevParagraph.getEnd() - 1) : 0;
+        int position = viewModel.getCaretPosition();
+        var items = paragraphListView.getItems();
+        int index = viewModel.getCaretParagraphIndex();
+        if (index >= 0 && visibleParagraphs != null) index = visibleParagraphs.getViewIndex(index);
+        if (index < 0) return position;
+        ParagraphTile tile = navigationTile(index, position);
+        if (tile == null) return position;
+        if (down == null) {
+            verticalTarget = -1;
+            return tile.getNextRowPosition(x, false);
+        }
+
+        // A short line may clamp the caret. Preserve the original column until
+        // another action places the caret elsewhere.
+        if (position != verticalTarget) {
+            Bounds bounds = tile.getCaretBounds(getSkinnable(), position);
+            if (bounds == null) return position;
+            preferredColumn = bounds.getCenterX();
+        }
+        int next = tile.adjacentLine(position, preferredColumn, down);
+        if (next < 0 && pageViewMode) {
+            int edge = tile.fragmentNeighbor(down);
+            if (edge >= 0) {
+                ParagraphTile target = navigationTile(index, edge);
+                next = target == null ? edge : target.edgeLine(preferredColumn, down);
             }
         }
-        return nextRowPosition;
+        if (next < 0) {
+            int neighbor = index + (down ? 1 : -1);
+            if (neighbor < 0 || neighbor >= items.size()) {
+                next = down ? viewModel.getTextLength() : 0;
+            } else {
+                Paragraph paragraph = items.get(neighbor);
+                int edge = down ? paragraph.getStart() : paragraph.getEnd() - 1;
+                ParagraphTile target = navigationTile(neighbor, edge);
+                next = target == null ? edge : target.edgeLine(preferredColumn, down);
+            }
+        }
+        verticalTarget = next;
+        return next;
+    }
+
+    private ParagraphTile navigationTile(int index, int position) {
+        if (pageViewMode && getSkinnable().getParent() instanceof DocumentView view) {
+            return view.tileAt(position);
+        }
+        var flow = paragraphListView.virtualFlow;
+        var cell = flow.getVisibleCell(index);
+        if (cell == null) {
+            flow.scrollTo(index);
+            flow.layout();
+            cell = flow.getVisibleCell(index);
+        }
+        if (cell != null && cell.getGraphic() instanceof ParagraphTile tile) {
+            tile.layout();
+            return tile;
+        }
+        return null;
     }
 
     private ParagraphTile activePageTable() {
@@ -1291,6 +1316,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
     }
 
     private int getNextTableCellPosition(Boolean down) {
+        verticalTarget = -1;
         ParagraphTile tile = activePageTable();
         if (tile != null) return tile.getNextTableCellPosition(Boolean.TRUE.equals(down));
         return Math.min(viewModel.getTextLength(),
@@ -1317,9 +1343,7 @@ public class RichTextAreaSkin extends SkinBase<RichTextArea> {
 
     private void keyPressedListener(KeyEvent e) {
         long a0 = System.nanoTime();
-        if (pageViewMode && (e.getCode() == UP || e.getCode() == DOWN)) {
-            paragraphListView.updateLayout();
-        }
+        if (e.getCode() != UP && e.getCode() != DOWN) verticalTarget = -1;
         // Find an applicable action and execute it if found
         for (KeyCombination kc : INPUT_MAP.keySet()) {
             if (kc.match(e)) {

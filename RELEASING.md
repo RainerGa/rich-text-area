@@ -4,16 +4,16 @@ This repository publishes GitHub releases for the RainerGa fork. It does not
 deploy fork versions to Gluon's Maven Central namespace.
 
 Use JDK 25. JavaFX is pinned to 25.0.4. The Noto dependency and integration tests
-come from Mardexas commit `cc3ed08826ba43f7bdb912ddeaddd1fa2885535b`:
+come from Mardexas commit `04171df36d50f748ce6ffa0bdca3c2305914635b`:
 
 ```sh
 git clone https://github.com/RainerGa/Mardexas.git integration
-git -C integration checkout cc3ed08826ba43f7bdb912ddeaddd1fa2885535b
+git -C integration checkout 04171df36d50f748ce6ffa0bdca3c2305914635b
 mvn -B -ntp -f integration/emoji-noto/pom.xml install
 mvn -B -ntp -f rta/pom.xml -Pfork-tests -Dmaven.source.skip=false -Dmaven.javadoc.skip=false install
 mvn -B -ntp -f samples/pom.xml verify
 python3 scripts/prepare_integration_tests.py integration
-mvn -B -ntp -f integration/pom.xml -Drichtextarea.version=3.11-RG verify
+mvn -B -ntp -f integration/pom.xml -Drichtextarea.version=3.12-RG verify
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/release_bundle.py --emoji integration/emoji-noto
 ```
