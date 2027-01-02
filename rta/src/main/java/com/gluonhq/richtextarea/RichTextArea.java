@@ -345,6 +345,19 @@ public class RichTextArea extends Control {
     public void setPasteTransform(java.util.function.Function<String,java.util.concurrent.CompletionStage<String>> value) { pasteTransform.set(value); }
     public final EditorPresentation getPresentation() { return presentation; }
 
+    private java.util.function.IntFunction<Node> tableGraphicFactory;
+
+    /** Creates a trailing control for each table, given its internal paragraph offset.
+     * The factory must return a fresh node with a stable preferred width for each call. */
+    public final void setTableGraphicFactory(java.util.function.IntFunction<Node> factory) {
+        tableGraphicFactory = factory;
+        if (getSkin() instanceof RichTextAreaSkin skin) skin.refreshPresentation();
+    }
+
+    Node tableGraphic(int start) {
+        return tableGraphicFactory == null ? null : tableGraphicFactory.apply(start);
+    }
+
     // paragraphGraphicFactoryProperty
     /**
      * A paragraph can be decorated with a node to the left. This property allows adding the graphic for

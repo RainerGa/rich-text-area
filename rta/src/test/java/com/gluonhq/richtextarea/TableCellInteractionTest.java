@@ -170,6 +170,44 @@ class TableCellInteractionTest {
         });
     }
 
+    @Test void typingInRebuiltCellUsesTheActualWrappedLineForTheCaret() throws Exception {
+        fx(() -> {
+            click(0, 0, MouseButton.PRIMARY, 1);
+            model.setCaretPosition(BEFORE.length() + 8);
+        });
+        for (int i = 1; i <= 4; i++) {
+            int offset = 8 + i;
+            fx(() -> control.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, "x", "", KeyCode.UNDEFINED,
+                    false, false, false, false)));
+            fx(() -> {
+                control.layout();
+                assertEquals(BEFORE.length() + offset, model.getCaretPosition());
+                TextFlow flow = flow(0, 0);
+                var caret = (Path) flow.getParent().lookup(".caret");
+                var expected = new Path(flow.getCaretShape(offset, true)).getLayoutBounds();
+                assertEquals(expected.getCenterY() + flow.getLayoutY(),
+                        caret.getLayoutBounds().getCenterY() + caret.getLayoutY(), 0.1);
+            });
+        }
+    }
+
+    @Test void aWidthChangeRepositionsTheExistingCaretAfterWrapping() throws Exception {
+        fx(() -> model.setCaretPosition(NEXT + 8));
+        fx(() -> {
+            TextFlow flow = flow(0, 1);
+            flow.setPrefWidth(42);
+            flow.resize(42, flow.prefHeight(42));
+        });
+        fx(() -> {
+            TextFlow flow = flow(0, 1);
+            var caret = (Path) flow.getParent().lookup(".caret");
+            var expected = new Path(flow.getCaretShape(8, true)).getLayoutBounds();
+            assertTrue(expected.getMinY() > 0);
+            assertEquals(expected.getCenterY() + flow.getLayoutY(),
+                    caret.getLayoutBounds().getCenterY() + caret.getLayoutY(), 0.1);
+        });
+    }
+
     @Test void arrowsVisitWrappedLinesBeforeMovingToAnotherRowInTheSameColumn() throws Exception {
         fx(() -> model.setCaretPosition(BEFORE.length() + 1));
         press(KeyCode.DOWN);

@@ -339,7 +339,10 @@ class ParagraphTile extends HBox {
         TextAlignment[][] ta = decoration.getTableDecoration().getCellAlignment();
         double[] widths = decoration.getTableDecoration().getColumnWidths();
         double total = Arrays.stream(widths).sum();
-        double tableWidth = richTextAreaSkin.textFlowPrefWidthProperty.get();
+        Node graphic = control.tableGraphic(paragraph.getStart());
+        double reserved = graphic == null ? 0 : Math.ceil(graphic.prefWidth(-1)) + 2;
+        double available = richTextAreaSkin.textFlowPrefWidthProperty.get();
+        double tableWidth = Math.max(1, available - reserved);
         grid.setPrefWidth(tableWidth);
         for (int j = 0; j < c; j++) {
             ColumnConstraints cc = new ColumnConstraints();
@@ -370,20 +373,37 @@ class ParagraphTile extends HBox {
                 double share = grid.getColumnConstraints().get(j).getPercentWidth() / 100;
                 double cellWidth = Math.max(1, Math.floor(tableWidth * share) - 2);
                 layer.updatePrefWidth(cellWidth);
+                if (graphic != null) {
+                    layer.textFlow.prefWidthProperty().bind(
+                            javafx.beans.binding.Bindings.max(1, layer.widthProperty().subtract(2)));
+                    layer.prefHeightProperty().bind(javafx.beans.binding.Bindings.createDoubleBinding(() -> {
+                        double width = grid.getWidth() > 0 ? grid.getWidth() : tableWidth;
+                        double innerWidth = Math.max(1, Math.floor(width * share) - 2);
+                        return Math.ceil(layer.textFlow.prefHeight(innerWidth) + 1);
+                    }, grid.widthProperty(), layer.textFlow.layoutBoundsProperty()));
+                }
+                // The first caret calculation runs before the grid's layout pulse.
+                layer.textFlow.resize(cellWidth, layer.textFlow.prefHeight(cellWidth));
                 layers.add(layer);
                 grid.add(layer, j, i);
                 prefHeight = Math.max(prefHeight, layer.prefHeight(cellWidth));
                 index++;
             }
             RowConstraints rc = new RowConstraints();
-            rc.setPrefHeight(prefHeight);
-            rc.setMinHeight(USE_COMPUTED_SIZE);
+            rc.setPrefHeight(graphic == null ? prefHeight : USE_COMPUTED_SIZE);
+            rc.setMinHeight(graphic == null ? USE_COMPUTED_SIZE : USE_PREF_SIZE);
             rc.setMaxHeight(Double.MAX_VALUE);
             rc.setVgrow(Priority.ALWAYS);
             grid.getRowConstraints().add(rc);
         }
         HBox gridBox = new HBox(grid);
-        gridBox.setPrefWidth(tableWidth);
+        gridBox.setPrefWidth(available);
+        if (graphic != null) {
+            gridBox.setSpacing(2);
+            gridBox.getChildren().add(graphic);
+            grid.setMinWidth(0);
+            grid.maxWidthProperty().bind(gridBox.widthProperty().subtract(reserved));
+        }
         gridBox.setAlignment(decoration.getAlignment().equals(TextAlignment.LEFT) ? Pos.TOP_LEFT :
                 decoration.getAlignment().equals(TextAlignment.RIGHT) ? Pos.TOP_RIGHT : Pos.TOP_CENTER);
         return gridBox;
@@ -683,6 +703,11 @@ class ParagraphTile extends HBox {
             // Layoutaenderung des TextFlows neu berechnet.
             textFlow.layoutBoundsProperty().addListener((obs, old, nv) -> {
                 updateSelection(viewModel.getSelection()); updateOverlays();
+                // GridPane can resize a rebuilt cell in the same pulse that
+                // creates its caret. Finish the path before this frame is drawn.
+                if (isTableCell && hasCaret() && old.getWidth() != nv.getWidth()) {
+                    updateCaretPosition(viewModel.getCaretPosition());
+                }
             });
 
             getChildren().addAll(textBackgroundColorPaths);
